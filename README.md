@@ -1,4 +1,4 @@
-# tg-checkin · Telegram 群签到
+# tg-checkin-web · Telegram 群签到
 
 用自己的 Telegram 账号，每天定时向指定群发送一句话或一条命令。可以直接发到群里，也可以回复一条固定消息。网页后台支持为不同群分别设置时间、编辑内容、暂停任务和查看当天的发送状态。
 
@@ -18,13 +18,13 @@
 
 ## VPS 安装准备（方式 ① 至 ③）
 
-准备能连接 Telegram 的 Linux VPS，安装 Git、Docker Engine 和 Docker Compose v2。执行 `docker info` 和 `docker compose version` 确认 Docker 可用。首次安装时，在项目 GitHub 页面点击 **Code → HTTPS** 复制仓库地址，运行以下命令并按提示粘贴。已安装的用户直接进入原目录。
+准备能连接 Telegram 的 Linux VPS，安装 Git、Docker Engine 和 Docker Compose v2。执行 `docker info` 和 `docker compose version` 确认 Docker 可用。首次安装时，在 VPS 上执行以下命令。已安装的用户直接进入原目录，无需重新克隆。
 
 ```sh
-printf '仓库 HTTPS 地址：' && read -r repo && git clone -- "$repo" tg-checkin && cd tg-checkin
+git clone https://github.com/yvhooom-uk/tg-checkin-web.git && cd tg-checkin-web
 ```
 
-私有仓库需先获得读取权限。以下三种方式**任选一种**，都在项目目录执行。
+以下三种方式**任选一种**，都在项目目录执行。
 
 <a id="domain"></a>
 ### ① 自定义域名 + 自动 HTTPS（推荐）
@@ -121,6 +121,12 @@ docker compose exec checkin cat /app/private/admin.txt
 
 <a id="ops"></a>
 ## 维护与排错
+
+如果此前使用旧仓库名克隆了公开版，在原项目目录执行一次以下命令。保留原目录名，以便继续使用原有 Docker 数据卷和更新命令。
+
+```sh
+git remote set-url origin https://github.com/yvhooom-uk/tg-checkin-web.git
+```
 
 通过 Git 和 `sh deploy.sh` 部署后，使用原部署账号在任意目录执行：
 
