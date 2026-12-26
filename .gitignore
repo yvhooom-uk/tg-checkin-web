@@ -1,0 +1,15 @@
+config.toml
+private/
+__pycache__/
+.venv/
+
+.env
+.env.*
+*.session*
+*.db
+*.db-*
+*.sqlite*
+*.pem
+*.key
+admin.txt
+*.log

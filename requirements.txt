@@ -1,0 +1,4 @@
+Telethon>=1.40,<2
+qrcode[pil]>=8,<9
+tzdata
+aiohttp>=3.12,<4

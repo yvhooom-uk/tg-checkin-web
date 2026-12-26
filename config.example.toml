@@ -1,0 +1,12 @@
+api_id = 0
+api_hash = ""
+timezone = "Asia/Shanghai"
+time = "09:00"
+
+[[groups]]
+id = -1001234567890
+message = "/checkin"
+
+# [[groups]]
+# id = -123456789
+# message = "签到"
