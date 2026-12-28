@@ -4,6 +4,8 @@
 
 ## 自定义域名与自动证书
 
+先按 [Cloudflare DNS 填写示例](README.md#cf-dns) 添加记录并确认解析结果。
+
 `sh enable-https.sh checkin.example.com` 会将域名和 `COMPOSE_PROFILES=https` 写入本地 `.env`。再次运行可以更换域名，先确认新域名解析正确。证书由 Caddy 保存在 Docker 卷中。不要提交 `.env`。
 
 - 验证公网访问时用手机移动网络打开 HTTPS 地址。脚本的本机检测验证证书及后台 401 认证响应，无法确认云防火墙是否允许外部访问。

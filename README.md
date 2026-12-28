@@ -8,6 +8,8 @@
 
 **已有部署？** 在原服务器上运行 `tg-update` 即可。Windows 和 macOS 请看[桌面启动器](#local)。
 
+准备使用域名？建议先完成 [Cloudflare DNS 设置](#cf-dns)，再启动向导。没有域名可以直接选 **3**。
+
 ### 第一步 · 启动向导
 
 首次安装公版无需 GitHub 账号或 SSH 部署密钥。用 root 登录自己的 VPS，在 **Bash** 终端复制下面一行并回车。脚本会以当前用户权限运行，可先[查看脚本内容](install.sh)。
@@ -24,11 +26,40 @@ bash <(curl -fsSL https://raw.githubusercontent.com/yvhooom-uk/tg-checkin-web/ma
 
 | 输入 | 适合场景 | 怎么打开 |
 | --- | --- | --- |
-| **1** 或回车 | **有域名，推荐** | 先把子域名的 A 记录指向 VPS，Cloudflare 选灰云，放行并留空 TCP 80、443。按提示输入纯域名，证书就绪后直接打开 HTTPS 网址 |
+| **1** 或回车 | **有域名，推荐** | 先按下方[Cloudflare 填写示例](#cf-dns)设置解析，放行并留空 TCP 80、443。按提示输入纯域名，证书就绪后直接打开 HTTPS 网址 |
 | **2** | 在 Linux 电脑上试用 | 在运行脚本的电脑打开 `http://127.0.0.1:8765/`。远程 VPS 无域名时选 3 |
 | **3** | VPS 没有域名 | 按终端提示在电脑或手机上建立 [SSH 本地转发](#ssh)，再打开本地网址。无需开放 8765 |
 | **4** | 已有宝塔、1Panel 或 Nginx | 输入域名，再按[反代说明](VPS.md#自备-https-反向代理)配置证书和转发 |
 | **0** | 退出 | 不开始安装 |
+
+<a id="cf-dns"></a>
+#### Cloudflare 添加 DNS 记录（选 1 或 4）
+
+假设你拥有 `example.com`，想通过 `https://checkin.example.com/` 打开后台。下面的域名和 IP 仅供示例，请替换为自己的值。**选 2 或 3 可跳过此节。**
+
+1. 登录 [Cloudflare 控制台](https://dash.cloudflare.com/)，选择自己的主域名，例如 `example.com`。确认域名状态为「有效 / Active」。如果仍在等待激活，请先在域名注册商处按 Cloudflare 提示设置名称服务器（NS）。使用其他 DNS 服务商时，在实际管理 DNS 的平台添加记录即可。
+2. 点击 **DNS → 记录（Records）→ 添加记录（Add record）**，按下表填写。
+
+   | Cloudflare 字段 | 填写示例 | 说明 |
+   | --- | --- | --- |
+   | 类型（Type） | `A` | 指向 IPv4 地址 |
+   | 名称（Name） | `checkin` | 只填子域名前缀。若想用 `tg.example.com`，就填 `tg` |
+   | IPv4 地址（IPv4 address） | `203.0.113.10` | 换成 VPS 控制台显示的公网 IPv4，不加端口 |
+   | 代理状态（Proxy status） | **仅 DNS（DNS only）** | 关闭橙云，确认显示灰云。访客将直接连接 VPS，公网 IP 可见 |
+   | TTL | 自动（Auto） | 保持默认 |
+
+3. 点击 **保存（Save）**。确认记录指向自己的 VPS。若同名记录已用于其他网站，另选一个空闲前缀。仅使用 IPv4 时无需添加 AAAA 记录。若已有同名 AAAA，确认它也能通过 IPv6 访问这台 VPS，否则可能导致证书申请失败。
+4. 在 VPS 的 SSH 终端检查解析。将下面的域名换成自己的完整子域名。
+
+   ```bash
+   getent ahostsv4 checkin.example.com
+   ```
+
+   输出第一列应为你的 VPS 公网 IPv4，同一个 IP 重复多行正常。若没有结果或 IP 不一致，检查域名、灰云和记录值，等待 DNS 缓存更新后再试。
+
+5. **选 1** 时，在云防火墙和系统防火墙放行入站 TCP 80、443，确保端口未被占用。**选 4** 时，由已有反向代理负责 HTTPS。两种方式均无需对公网开放 8765。
+
+**注意填写位置**：Cloudflare 的「名称」填 `checkin`，SSH 向导填 `checkin.example.com`，浏览器打开 `https://checkin.example.com/`。
 
 ### 第三步 · 打开后台
 
@@ -92,7 +123,7 @@ git clone https://github.com/yvhooom-uk/tg-checkin-web.git && cd tg-checkin-web
 <a id="domain"></a>
 ### 自定义域名 + 自动 HTTPS（推荐）
 
-1. 给自己的子域名添加 A 记录，指向 VPS 公网 IPv4。Cloudflare 选择「仅 DNS」灰云。若有 AAAA 记录，请确认 IPv6 也能访问这台服务器。
+1. 按 [Cloudflare DNS 填写示例](#cf-dns) 添加 A 记录，并确认子域名已解析到 VPS 公网 IPv4。
 2. 确保服务器和云防火墙放行 TCP 80、443，且端口空闲。需要 `ss` 和 `curl`。如果端口已由网站面板占用，请看[已有反向代理](#proxy)。
 3. 运行以下命令，按提示输入自己的域名，例如 `checkin.example.com`。不要输入协议、端口或路径。
 
