@@ -24,7 +24,8 @@ class Tests(IsolatedAsyncioTestCase):
 
     async def test_schedule(self):
         db = sqlite3.connect(":memory:")
-        db.execute("CREATE TABLE attempts(account,gid,day,status,PRIMARY KEY(account,gid,day))")
+        from panel import install
+        install(db)
         client = AsyncMock()
         with patch("checkin.asyncio.sleep", new_callable=AsyncMock):
             for day, hour, count in [(1,8,0),(1,9,1),(1,20,1),(2,10,2)]:
@@ -46,6 +47,7 @@ class Tests(IsolatedAsyncioTestCase):
             self.assertEqual((await browser.post("/test", data=data)).status,403)
             for action, expected in [("save",0),("on",1),("off",0),("delete",None)]:
                 data["action"] = action
+                if action != "save": data["task_id"] = "1"
                 response = await browser.post("/test",data=data,headers=headers)
                 self.assertEqual(response.status,200)
                 if expected is not None:
@@ -167,22 +169,22 @@ class Tests(IsolatedAsyncioTestCase):
         install(db)
         now = datetime.now(timezone.utc)
         day = now.date().isoformat()
-        db.execute("INSERT INTO attempts VALUES(1,-2,?,'已发送')",(day,))
-        db.execute("INSERT INTO tasks VALUES(1,-2,'test',42,'00:00',1)")
+        db.execute("INSERT INTO attempts VALUES(1,-2,?,'已发送',1)",(day,))
+        db.execute("INSERT INTO tasks VALUES(1,1,-2,'test',42,'00:00',1)")
         client = AsyncMock()
         client.get_messages.return_value = SimpleNamespace(chat_id=-2)
         client.send_message.return_value = SimpleNamespace(reply_to_msg_id=42)
         app = app_for(db, 1, {-2:SimpleNamespace(name="测试")}, timezone.utc,time(9),"/test")
         async with TestClient(TestServer(app)) as browser:
             headers = {"Origin":str(browser.make_url("/").origin())}
-            data = dict(action="again", gid="-2",day=day,record="legacy",
-                        stamp=task_stamp(("test",42,"00:00",1)))
+            data = dict(action="again", task_id="1", gid="-2",day=day,record="legacy",
+                        stamp=task_stamp((-2,"test",42,"00:00",1)))
             page = await (await browser.get("/test")).text()
             self.assertIn("旧记录",page)
             self.assertIn("今天再发一次",page)
             with patch("checkin.asyncio.sleep",new_callable=AsyncMock):
                 async def run():
-                    await tick(client,db,1,{-2:("group","test",42)},now,time(0))
+                    await tick(client,db,1,{-2:("group","test",42)},now,time(0),task_id=1)
                 await run()
                 client.send_message.assert_not_called()
                 self.assertEqual((await browser.post("/test",headers=headers,data=data)).status,200)
@@ -211,6 +213,7 @@ class Tests(IsolatedAsyncioTestCase):
                 headers = {"Origin":str(browser.make_url("/").origin())}
                 async def post(action, due="00:12", msg="test", reply="42"):
                     data = dict(action=action,gid="-2",message=msg,reply=reply,due=due)
+                    if db.execute("SELECT 1 FROM tasks").fetchone(): data["task_id"]="1"
                     response = await browser.post("/test",headers=headers,data=data)
                     self.assertEqual(response.status,200)
                     return await response.text()
@@ -218,7 +221,7 @@ class Tests(IsolatedAsyncioTestCase):
                     body,reply,due = db.execute("SELECT message,reply,due FROM tasks WHERE enabled=1").fetchone()
                     now = datetime.now(timezone.utc).replace(hour=0,minute=minute,second=29)
                     with patch("checkin.asyncio.sleep",new_callable=AsyncMock):
-                        await tick(client,db,1,{-2:("group",body,reply)},now,time.fromisoformat(due))
+                        await tick(client,db,1,{-2:("group",body,reply)},now,time.fromisoformat(due),task_id=1)
                     self.assertEqual(client.send_message.await_count,expected)
                 await post("save","00:10")
                 await post("on")
@@ -244,3 +247,69 @@ class Tests(IsolatedAsyncioTestCase):
             install(db)
             await run(14,4)
             db.close()
+
+    async def test_same_group_tasks(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        from types import SimpleNamespace
+        from datetime import timezone
+        from panel import app_for, install, run_due, task_stamp
+        db = sqlite3.connect(":memory:")
+        install(db)
+        client = AsyncMock()
+        groups = {-2:SimpleNamespace(name="测试群",entity="group")}
+        client.get_messages.return_value = SimpleNamespace(chat_id=-2)
+        client.send_message.return_value = SimpleNamespace(reply_to_msg_id=42)
+        async def run():
+            with patch("checkin.asyncio.sleep",new_callable=AsyncMock):
+                await run_due(client,1,groups,timezone.utc,db,tick)
+        async with TestClient(TestServer(app_for(db,1,groups,timezone.utc,time(9),"/"))) as browser:
+            async def post(action,tid="",**fields):
+                response = await browser.post("/",headers={"Origin":str(browser.make_url("/").origin())},
+                    data=dict(gid="-2",task_id=str(tid),action=action,**fields))
+                self.assertEqual(response.status,200)
+                return await response.text()
+            await post("save",message="morning",due="00:00")
+            await post("on",1)
+            page = await post("save",message="evening",due="00:00",reply="42")
+            self.assertIn("同群新增",page)
+            self.assertIn("任务 #2",page)
+            await post("on",2)
+            await run()
+            await run()
+            self.assertEqual([(c.args[1],c.kwargs["reply_to"]) for c in client.send_message.await_args_list],
+                             [("morning",None),("evening",42)])
+            day,token = db.execute("SELECT day,token FROM attempt_info WHERE task_id=2").fetchone()
+            await post("again",2,day=day,record=token,stamp=task_stamp((-2,"evening",42,"00:00",1)))
+            await run()
+            self.assertEqual(client.send_message.await_count,3)
+            self.assertEqual(client.send_message.await_args.args[1],"evening")
+            await post("save",1,message="changed",due="09:30")
+            self.assertEqual(db.execute("SELECT message,enabled FROM tasks ORDER BY task_id").fetchall(),
+                             [("changed",0),("evening",1)])
+            await post("delete",1)
+            await run()
+            self.assertEqual(client.send_message.await_count,3)
+            self.assertEqual(db.execute("SELECT task_id FROM tasks").fetchall(),[(2,)])
+        db.close()
+
+    async def test_upgrade_keeps_daily_record(self):
+        from panel import install
+        db = sqlite3.connect(":memory:")
+        db.executescript("""
+        CREATE TABLE tasks(account,gid,message,reply,due,enabled,PRIMARY KEY(account,gid));
+        INSERT INTO tasks VALUES(1,-2,'hello',NULL,'00:00',1),(2,-2,'other',NULL,'09:00',0);
+        CREATE TABLE attempts(account,gid,day,status,PRIMARY KEY(account,gid,day));
+        INSERT INTO attempts VALUES(1,-2,'2026-01-01','已发送');
+        CREATE TABLE attempt_info(account,gid,day,at,body,reply,due,token,PRIMARY KEY(account,gid,day));
+        INSERT INTO attempt_info VALUES(1,-2,'2026-01-01','00:00:10','hello',NULL,'00:00','abc');
+        """)
+        install(db)
+        install(db)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM tasks").fetchone()[0],2)
+        tid = db.execute("SELECT task_id FROM tasks WHERE account=1 AND enabled=1").fetchone()[0]
+        self.assertEqual(db.execute("SELECT task_id FROM attempt_info").fetchone()[0],tid)
+        client = AsyncMock()
+        with patch("checkin.asyncio.sleep",new_callable=AsyncMock):
+            await tick(client,db,1,{-2:("group","hello")},datetime(2026,1,1,12),time(0),task_id=tid)
+        client.send_message.assert_not_called()
+        db.close()

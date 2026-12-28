@@ -60,7 +60,7 @@ async def login(client):
     await client.sign_in(password=getpass.getpass("Telegram 两步验证密码："))
 
 
-async def tick(client, db, account, jobs, now, due):
+async def tick(client, db, account, jobs, now, due, task_id=0):
     if now.time() < due:
         return
     for gid, job in jobs.items():
@@ -68,13 +68,11 @@ async def tick(client, db, account, jobs, now, due):
         key = (account, gid, now.date().isoformat())
         reply = target[0] if target else None
         with db:
-            db.execute("""CREATE TABLE IF NOT EXISTS attempt_info(
-                account INTEGER,gid INTEGER,day TEXT,at TEXT,body TEXT,reply INTEGER,due TEXT,token TEXT,
-                PRIMARY KEY(account,gid,day))""")
-            if not db.execute("INSERT OR IGNORE INTO attempts VALUES (?,?,?, 'pending')", key).rowcount:
+            if not db.execute("INSERT OR IGNORE INTO attempts VALUES (?,?,?, 'pending',?)",
+                              (*key,task_id)).rowcount:
                 continue
-            db.execute("INSERT OR REPLACE INTO attempt_info VALUES(?,?,?,?,?,?,?,hex(randomblob(16)))",
-                       (*key, now.strftime("%H:%M:%S"), msg, reply, due.strftime("%H:%M")))
+            db.execute("INSERT OR REPLACE INTO attempt_info VALUES(?,?,?,?,?,?,?,hex(randomblob(16)),?)",
+                       (*key, now.strftime("%H:%M:%S"), msg, reply, due.strftime("%H:%M"),task_id))
         try:
             if reply:
                 original = await client.get_messages(entity, ids=reply)
@@ -90,8 +88,8 @@ async def tick(client, db, account, jobs, now, due):
         except Exception as exc:
             result = "未确认：" + type(exc).__name__
         with db:
-            db.execute("UPDATE attempts SET status=? WHERE account=? AND gid=? AND day=?", (result, *key))
-        print(now.date(), gid, result, flush=True)
+            db.execute("UPDATE attempts SET status=? WHERE account=? AND gid=? AND day=? AND task_id=?", (result, *key,task_id))
+        print(now.date(), gid, task_id, result, flush=True)
         await asyncio.sleep(2)
 
 
@@ -121,21 +119,27 @@ async def main(mode):
             return
         zone = ZoneInfo(cfg["timezone"])
         due = datetime.strptime(cfg["time"], "%H:%M").time()
-        jobs = {}
+        jobs = []
+        slots = {}
         for item in cfg["groups"]:
             gid, msg = item["id"], item["message"]
-            if gid not in groups or gid in jobs or not isinstance(msg, str) or not msg.strip():
-                raise SystemExit(f"群不存在、重复或消息无效：{gid}")
-            jobs[gid] = groups[gid].entity, msg
-            print(zone, due, gid, repr(groups[gid].name), repr(msg))
+            if gid not in groups or not isinstance(msg, str) or not msg.strip():
+                raise SystemExit(f"群不存在或消息无效：{gid}")
+            clock = datetime.strptime(item["time"], "%H:%M").time() if "time" in item else due
+            slot = slots.get(gid, 0)
+            slots[gid] = slot - 1
+            jobs.append((slot, clock, {gid:(groups[gid].entity, msg)}))
+            print(zone, clock, gid, repr(groups[gid].name), repr(msg))
         if mode == "preview":
             print("仅预览，未发送。")
             return
         db = sqlite3.connect(DATA / "history.db")
-        db.execute("CREATE TABLE IF NOT EXISTS attempts(account INTEGER,gid INTEGER,day TEXT,status TEXT,PRIMARY KEY(account,gid,day))")
+        from panel import install
+        install(db)
         print("定时任务运行中，按 Ctrl+C 退出。", flush=True)
         while True:
-            await tick(client, db, account, jobs, datetime.now(zone), due)
+            for slot, clock, job in jobs:
+                await tick(client, db, account, job, datetime.now(zone), clock, task_id=slot)
             await asyncio.sleep(20)
     finally:
         await client.disconnect()

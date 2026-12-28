@@ -10,3 +10,9 @@ message = "/checkin"
 # [[groups]]
 # id = -123456789
 # message = "签到"
+
+# 同一群可重复配置，每段是一条独立任务
+# [[groups]]
+# id = -1001234567890
+# time = "20:00"
+# message = "晚安"
