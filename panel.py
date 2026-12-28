@@ -327,7 +327,7 @@ def handler_for(db, account, groups, zone, default, path, client=None):
                     items.append(f'<a href="?group={g}#editor">{label}</a>')
                 else:
                     items.append(f'<button type=button data-group="{g}">{label}</button>')
-            listing += f'<details class=choices><summary>{kind}（{len(items)}）</summary>{"".join(items) or "暂无已加入的群"}</details>'
+            listing += f'<details class="choices category"><summary>{kind}<span>{len(items)}</span></summary>{"".join(items) or "<small>暂无已加入的群</small>"}</details>'
         now = datetime.now(zone)
         today = now.date().isoformat()
         states = {r[0]:r[1:] for r in db.execute("""SELECT a.task_id,a.status,COALESCE(i.token,'legacy'),i.at,i.body,i.reply,i.due
@@ -382,6 +382,23 @@ def handler_for(db, account, groups, zone, default, path, client=None):
         .red{{color:#b63838;background:#fff2f2}}small,span{{color:#536d85}}span{{margin-right:auto}}
         a,strong{{color:#0875bb;text-decoration:none}}strong{{float:right}}p{{white-space:pre-wrap;overflow-wrap:anywhere;background:#edf6ff;padding:14px;border-radius:10px}}
         summary{{cursor:pointer;padding:10px 0;color:#0875bb}}.choices button,.choices a{{display:block;text-align:left;width:100%;margin:6px 0;background:#edf6ff;color:#164574;overflow-wrap:anywhere}}
+        .category{{margin-top:12px}}
+        .category summary,.category button,.category a{{display:flex;align-items:center;gap:12px;
+        width:100%;min-height:56px;border:1px solid #bcd7ee;border-radius:13px;padding:12px 16px;
+        background:#f3f8ff;color:#145788;font-size:16px;touch-action:manipulation;list-style:none}}
+        .category summary::-webkit-details-marker{{display:none}}
+        .category summary{{font-weight:600;user-select:none}}
+        .category summary span{{border-radius:16px;background:#dfefff;color:#125787;
+        padding:2px 9px;font-size:14px;text-align:center}}
+        .category summary::after{{content:"";width:9px;height:9px;border:solid currentColor;
+        border-width:0 2px 2px 0;transform:translateY(-2px) rotate(45deg);margin-right:4px}}
+        .category[open] summary{{background:#e0efff;border-color:#6eafe5}}
+        .category[open] summary::after{{transform:translateY(2px) rotate(225deg)}}
+        .category button,.category a{{background:white;border-color:#d4e3ef;margin:8px 0}}
+        .category small{{display:block;padding:12px 16px}}
+        .category :is(summary,button,a):active{{background:#c9e6ff}}
+        .category :is(summary,button,a):focus-visible{{outline:3px solid #1774be;outline-offset:2px}}
+        @media(hover:hover){{.category :is(summary,button,a):hover{{border-color:#2586cd;opacity:1}}}}
         @media(max-width:740px){{main{{display:block}}}}
         </style><!--accounts--><header><b>Telegram / 群签到</b><span>账号 {account}</span>{today} · {zone} <a href="{path}">刷新状态</a></header>
         <article><form method=post>
