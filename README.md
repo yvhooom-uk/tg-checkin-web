@@ -4,6 +4,34 @@
 
 **有域名，推荐用 HTTPS。** 部署后直接用手机浏览器管理，关闭浏览器也会按时签到。只想先试用，可以在电脑上运行。首次请用自己的测试群验证，并遵守 [Telegram API 使用条款](https://core.telegram.org/api/terms)和群规。
 
+## 一键安装（Linux 服务器或本机）
+
+**第一次安装**，用 root 登录自己的 VPS，在 SSH 终端粘贴整行并回车。已安装的用户直接运行 `tg-update`，请勿在其他目录重复安装。
+
+```bash
+(f=$(mktemp) && trap 'rm -f "$f"' EXIT && curl -fsSL https://raw.githubusercontent.com/yvhooom-uk/tg-checkin-web/main/install.sh -o "$f" && bash "$f")
+```
+
+需要 Bash 和 curl。新装 Debian / Ubuntu 建议使用 root，若提示找不到 curl，先执行 `apt-get update && apt-get install -y curl ca-certificates`。向导会提示是否用 apt 补齐依赖，新装 Docker 时可能添加 Docker 官方软件源。其他 Linux 请预装 Git、curl、iproute2、Docker Engine 和 Compose v2。可先[查看安装脚本](install.sh)。
+
+| 输入 | 适合场景 | 怎么打开 |
+| --- | --- | --- |
+| **1** 或回车 | **有域名，推荐** | 先把子域名的 A 记录指向 VPS，Cloudflare 选灰云，放行并留空 TCP 80、443。按提示输入纯域名，证书就绪后直接打开 HTTPS 网址 |
+| **2** | 在 Linux 电脑上试用 | 在运行脚本的电脑打开 `http://127.0.0.1:8765/`。通过 SSH 连接远程 VPS 请选 3 |
+| **3** | VPS 没有域名 | 按终端提示在电脑或手机上建立 [SSH 本地转发](#ssh)，再打开本地网址。无需开放 8765 |
+| **4** | 已有宝塔、1Panel 或 Nginx | 输入域名，再按[反代说明](VPS.md#自备-https-反向代理)配置证书和转发 |
+| **0** | 退出 | 不开始安装 |
+
+等待终端显示访问方式、用户名 `admin` 和随机生成的密码。复制到密码管理器，别分享终端截图。浏览器出现登录框时先填后台凭据，再按[首次登录](#login)连接 Telegram。**修改密码**请在「选择账号」右上角点击「修改后台密码」。root 默认安装目录为 `/root/tg-checkin-web`，查看日志前先执行 `cd ~/tg-checkin-web`。重跑向导会显示当前密码，普通更新不会打印密码。
+
+忘记后台密码时，用原来的 root 账号登录 SSH，执行以下命令即可查看当前密码，无需重装。
+
+```bash
+cd ~/tg-checkin-web && docker compose exec -T checkin cat /app/private/admin.txt
+```
+
+Windows 和 macOS 请直接看[桌面启动器](#local)。以下为手动安装与详细配置，已完成向导无需重复执行。
+
 | 方式 | 适合谁 | 访问入口 |
 | --- | --- | --- |
 | [① 自定义域名 + 自动 HTTPS](#domain) | 有域名和独立 VPS，希望自动申请、续签证书 | `https://你的域名` |
@@ -16,7 +44,7 @@
 
 > **账号安全**　一个管理员可管理自己的多个 Telegram 账号。能进入后台的人可查看和操作所有已添加的账号，请勿把后台作为多人共享服务。请自行部署，勿分享管理员密码、API Hash、二维码、验证码、两步验证密码或会话文件。公网模式会向所有人显示认证入口，务必保留强密码和 HTTPS。所有 VPS 方式均无需开放 8765 端口。
 
-## VPS 安装准备（方式 ① 至 ③）
+## 手动安装准备（方式 ① 至 ③）
 
 准备能连接 Telegram 的 Linux VPS，安装 Git、Docker Engine 和 Docker Compose v2。执行 `docker info` 和 `docker compose version` 确认 Docker 可用。首次安装时，在 VPS 上执行以下命令。已安装的用户直接进入原目录，无需重新克隆。
 
@@ -63,11 +91,13 @@ ssh -N -L 127.0.0.1:8765:127.0.0.1:8765 user@server.example.com
 
 ### 三种 VPS 方式如何登录
 
-后台用户名为 `admin`。在 VPS 项目目录运行以下命令查看自动生成的密码，登录后继续[连接 Telegram](#login)。
+后台用户名为 `admin`。在 VPS 项目目录运行以下命令查看当前密码，登录后继续[连接 Telegram](#login)。
 
 ```sh
 docker compose exec checkin cat /app/private/admin.txt
 ```
+
+在「选择账号 → 修改后台密码」输入当前密码和两次新密码（16–128 位英文、数字或符号，无空格）。保存后旧密码立即失效，所有设备重新登录，已连接的 Telegram 账号和任务不受影响。如果浏览器仍使用旧凭据，请关闭该站点的浏览器窗口或使用无痕窗口。为便于服务器管理员找回密码，当前密码以明文保存在数据卷的 `admin.txt`，请使用独立密码并保护好主机和备份。
 
 <a id="local"></a>
 ## ④ 本机启动
@@ -81,7 +111,7 @@ docker compose exec checkin cat /app/private/admin.txt
 
 启动器会创建虚拟环境并安装依赖。浏览器没有自动打开时，复制终端显示的完整地址到**同一台电脑**的浏览器。地址带随机路径，每次启动会变化。保持终端运行，然后跳到[首次登录](#login)。
 
-本机模式不需要 Docker、域名或后台密码。关闭浏览器不会停止任务，退出程序、电脑休眠或关机都会影响签到。
+桌面启动器模式不需要 Docker、域名或后台密码。关闭浏览器不会停止任务，退出程序、电脑休眠或关机都会影响签到。
 
 <a id="login"></a>
 ## 首次登录

@@ -1,6 +1,6 @@
 # VPS 访问与维护
 
-首次安装请按 [README](README.md#domain) 选择方式。以下命令均在原项目目录执行。所有示例中的 `checkin.example.com` 都需要替换成你自己的域名。只运行一个签到实例。
+首次安装推荐按 [README](README.md) 运行交互向导，默认目录为 `~/tg-checkin-web`。以下命令均在原项目目录执行。所有示例中的 `checkin.example.com` 都需要替换成你自己的域名。只运行一个签到实例。
 
 ## 自定义域名与自动证书
 

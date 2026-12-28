@@ -45,6 +45,10 @@ req = urllib.request.Request("http://127.0.0.1:8765/", headers={"Authorization":
 with urllib.request.urlopen(req,timeout=2) as r:
     assert r.status == 200 and b"Telegram" in r.read()
 ' 2>/dev/null; then
+    if [ "${TG_WIZARD:-}" = 1 ]; then
+      install_update >/dev/null || echo '请使用项目目录内的 tg-update 更新。' >&2
+      exit 0
+    fi
     echo '后台已响应。通过 SSH 转发访问 http://127.0.0.1:8765/ ，用户名 admin。'
     if [ -n "$configured" ]; then echo "域名入口 https://$configured/"; fi
     echo '查看密码请运行 docker compose exec checkin cat /app/private/admin.txt'

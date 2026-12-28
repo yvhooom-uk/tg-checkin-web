@@ -102,6 +102,45 @@ class Tests(IsolatedAsyncioTestCase):
             client.sign_in.assert_awaited_once_with(password="test")
             self.assertNotIn(b"test", (root/"history.db").read_bytes())
 
+    async def test_password_change(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from aiohttp import web, BasicAuth
+        from aiohttp.test_utils import TestClient, TestServer
+        from portal import protect, password_handler
+        with TemporaryDirectory() as folder:
+            secret = Path(folder) / "admin.txt"
+            old, new = "x" * 32, "y!3:" * 4
+            secret.write_text(old + "\n")
+            app = web.Application(middlewares=[protect(old, secret=secret)])
+            change = password_handler(secret)
+            app.router.add_get("/password", change)
+            app.router.add_post("/password", change)
+            headers = {"Host":"127.0.0.1:8765", "Authorization":BasicAuth("admin",old).encode()}
+            async with TestClient(TestServer(app)) as browser:
+                async def submit(**changes):
+                    data = dict(current=old, new=new, confirm=new)
+                    data.update(changes)
+                    return await browser.post("/password", data=data, headers=headers)
+                self.assertEqual((await submit()).status, 403)
+                headers["Origin"] = "http://" + headers["Host"]
+                for bad in [dict(current="wrong"), dict(confirm=old), dict(new="short", confirm="short"),
+                            dict(new=old, confirm=old)]:
+                    self.assertNotIn("密码已更新", await (await submit(**bad)).text())
+                    self.assertEqual(secret.read_text().strip(), old)
+                with patch("portal.os.replace", side_effect=OSError()):
+                    self.assertIn("保存失败", await (await submit()).text())
+                    self.assertEqual(secret.read_text().strip(), old)
+                response = await submit()
+                body = await response.text()
+                self.assertIn("密码已更新", body)
+                self.assertNotIn(new, body)
+                self.assertEqual(secret.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(secret.read_text().strip(), new)
+                self.assertEqual((await browser.get("/password",headers=headers)).status,401)
+                headers["Authorization"] = BasicAuth("admin",new).encode()
+                self.assertEqual((await browser.get("/password",headers=headers)).status,200)
+
     async def test_admin(self):
         from aiohttp import web, BasicAuth
         from aiohttp.test_utils import TestClient, TestServer

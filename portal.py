@@ -1,6 +1,8 @@
 from theme import ACCOUNT_JS, ACCOUNT_TOOLS, BRAND, STYLE
 from html import escape
 import os
+import tempfile
+from contextlib import suppress
 import asyncio
 import base64
 import io
@@ -210,7 +212,8 @@ class Accounts:
         row = self.db.execute("SELECT note FROM account_notes WHERE uid=?", (uid,)).fetchone()
         return row[0] if row else ""
 
-    def home(self):
+    def home(self, server=False):
+        settings = '<a href="/password" style="display:inline-flex;align-items:center;min-height:44px;font-size:14px">修改后台密码</a>' if server else ""
         counts = {uid:(total, active) for uid,total,active in self.db.execute(
             "SELECT account,COUNT(*),SUM(enabled) FROM tasks GROUP BY account")}
         nonce = secrets.token_urlsafe(20)
@@ -247,7 +250,7 @@ class Accounts:
         refresh = '<meta http-equiv=refresh content=5>' if loading else ''
         html = f"""<!doctype html><html lang=zh-CN><meta charset=utf-8>{refresh}
         <meta name=viewport content="width=device-width,initial-scale=1">
-        <title>选择账号 · Telegram 群签到</title><style>{STYLE}</style><main class=home>{BRAND}<header><h1>选择账号 <span id=count>{len(cards)}</span></h1>
+        <title>选择账号 · Telegram 群签到</title><style>{STYLE}</style><main class=home><div class=row style="justify-content:space-between;flex-wrap:wrap">{BRAND}{settings}</div><header><h1>选择账号 <span id=count>{len(cards)}</span></h1>
         <form method=post><button name=account_action value=add>{button}</button></form></header>
         <p class=hint>切换账号不影响其他账号的签到任务。</p>
         {ACCOUNT_TOOLS}<section id=accounts>{''.join(cards) or empty}</section></main>
@@ -280,7 +283,7 @@ class Accounts:
                 raise web.HTTPSeeOther(pending.path)
             if request.method == "POST":
                 raise web.HTTPConflict(text="页面已更新，请返回首页重新选择账号。")
-            return self.home()
+            return self.home(self.path == "/")
         portal = self.profiles.get(int(request.match_info["slot"]))
         if not portal or request.path != portal.path:
             raise web.HTTPNotFound()
@@ -321,15 +324,68 @@ class Accounts:
         self.db.close()
 
 
-def protect(password, domain=""):
-    expected = "Basic " + base64.b64encode(("admin:" + password).encode()).decode()
+def password_page(message="", done=False):
+    content = '<a href="/">用新密码重新登录 →</a>' if done else """
+        <form method="post" action="/password">
+        <label>当前后台密码<input name="current" type="password" autocomplete="current-password" required></label>
+        <label>新密码<input name="new" type="password" autocomplete="new-password" minlength="16" maxlength="128" required></label>
+        <label>确认新密码<input name="confirm" type="password" autocomplete="new-password" minlength="16" maxlength="128" required></label>
+        <button>保存并重新登录</button></form><a href="/">取消，返回账号列表</a>"""
+    return web.Response(content_type="text/html", text=f"""<!doctype html><html lang="zh-CN">
+        <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+        <title>修改后台密码</title><style>{STYLE}</style><main class="login">{BRAND}
+        <h1>修改后台密码</h1><p>管理员 admin · 仅影响本后台，所有设备需要重新登录。</p>
+        <p>请使用 16–128 位英文、数字或符号，不含空格。请勿复用 Telegram 密码。</p>
+        <p role="status">{escape(message)}</p>{content}</main></html>""",
+        headers={"Cache-Control":"no-store", "Referrer-Policy":"same-origin",
+                 "Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"})
 
+
+def password_handler(secret):
+    async def change(request):
+        if request.method != "POST":
+            return password_page()
+        if request.headers.get("Origin") != request.get("expected_origin", "http://" + request.host):
+            raise web.HTTPForbidden()
+        data = await request.post()
+        current, new, confirm = (data.get(k, "") for k in ("current", "new", "confirm"))
+        if not all(isinstance(s, str) for s in (current, new, confirm)):
+            raise web.HTTPBadRequest()
+        if not secrets.compare_digest(current.encode(), secret.read_text().strip().encode()):
+            return password_page("当前后台密码不正确。")
+        if not re.fullmatch(r"[!-~]{16,128}", new):
+            return password_page("新密码长度或格式不符合要求。")
+        if new != confirm:
+            return password_page("两次输入的新密码不一致。")
+        if current == new:
+            return password_page("新密码不能与当前密码相同。")
+        # Replace atomically so a failed write never truncates the working password.
+        tmp = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", dir=secret.parent, delete=False) as f:
+                tmp = f.name
+                f.write(new + "\n")
+            os.replace(tmp, secret)
+        except OSError:
+            if tmp:
+                with suppress(OSError):
+                    os.unlink(tmp)
+            return password_page("保存失败，请检查数据卷权限和剩余空间。原密码仍有效。")
+        return password_page("密码已更新。请点击下方链接，使用新密码登录。", True)
+    return change
+
+
+def protect(password, domain="", secret=None):
     @web.middleware
     async def auth(request, handler):
         if domain and request.host == domain and request.headers.get("X-Forwarded-Proto") == "https":
             request["expected_origin"] = "https://" + domain
         elif request.host != "127.0.0.1:8765":
             raise web.HTTPForbidden()
+        current = secret.read_text().strip() if secret else password
+        if secret and len(current) < 16:
+            raise web.HTTPServiceUnavailable()
+        expected = "Basic " + base64.b64encode(("admin:" + current).encode()).decode()
         if not secrets.compare_digest(request.headers.get("Authorization", "").encode(), expected.encode()):
             raise web.HTTPUnauthorized(headers={"WWW-Authenticate": 'Basic realm="Checkin"'})
         return await handler(request)
@@ -346,11 +402,16 @@ async def launch(root, directory, tick):
             with secret.open("x") as f:
                 f.write(secrets.token_urlsafe(24) + chr(10))
         password = secret.read_text().strip()
-        if len(password) < 24:
+        secret.chmod(0o600)
+        if len(password) < 16:
             raise RuntimeError("管理员密码长度不足")
-        middleware.append(protect(password, os.getenv("TG_DOMAIN", "")))
+        middleware.append(protect(password, os.getenv("TG_DOMAIN", ""), secret))
         portal.path = "/"
     app = web.Application(client_max_size=65536, middlewares=middleware)
+    if server:
+        change = password_handler(secret)
+        app.router.add_get("/password", change)
+        app.router.add_post("/password", change)
     accounts = Accounts(root, directory, tick, portal.path)
     accounts.routes(app)
     runner = web.AppRunner(app)
