@@ -1,3 +1,4 @@
+from theme import BRAND, STYLE, CLOCK_STYLE, CLOCK_JS, clock_dialog
 import secrets
 import re
 from telethon import errors
@@ -361,51 +362,22 @@ def handler_for(db, account, groups, zone, default, path, client=None):
                     <input type=hidden name=stamp value="{task_stamp(rows[tid])}">
                     <input type=hidden name=record value="{record}">
                     <button name=action value=again>确认今天再发一次</button></form></details>"""
-            cards += f"""<article><b>{name}</b> <small>{gid} · 任务 #{tid}</small><strong>{clock}</strong>
+            cards += f"""<article class=task><div class=row><div><b>{name}</b><small>{gid} · 任务 #{tid}</small></div><strong>{clock}</strong></div>
             <p>{'回复 #' + str(target) + ' · ' if target else ''}{escape(body)}</p>
-            <form method=post><input type=hidden name=gid value="{gid}"><input type=hidden name=task_id value="{tid}">
-            <span>{'● 已启用' if active else '○ 已暂停'} · {escape(status)}</span>
+            <div class=state><span class="{'online' if active else 'waiting'}">{'已启用' if active else '已暂停'}</span><small>{escape(status)}</small></div>
+            <form method=post class=actions><input type=hidden name=gid value="{gid}"><input type=hidden name=task_id value="{tid}">
             <a href="?edit={tid}#editor">编辑</a> <a href="?group={gid}#editor">同群新增</a>
             <button name=action value="{'off' if active else 'on'}">{'暂停' if active else '启用'}</button>
             <button class=red name=action value=delete>删除</button></form>{again}</article>"""
         html = f"""<!doctype html><html lang=zh-CN><meta charset=utf-8>
         <meta name=viewport content="width=device-width,initial-scale=1"><title>Telegram 群签到</title>
-        <style>
-        *{{box-sizing:border-box}}body{{margin:auto;max-width:1080px;padding:5vw 20px;background:#f1f5fa;color:#162e48;font:15px/1.6 system-ui}}
-        header,form:not(.editor){{display:flex;align-items:center;gap:14px;flex-wrap:wrap}}
-        header{{border-bottom:1px solid #d6e1ec;padding-bottom:16px;color:#0875bb}}
-        main{{display:grid;grid-template-columns: minmax(300px, 37%) 1fr;gap:28px}}
-        section{{min-width:0}}article,.editor{{background:white;border:1px solid #dae5ef;border-radius:18px;padding:22px;margin-bottom:14px}}
-        input,textarea,button{{font:inherit;border-radius:9px;padding:9px 12px;border:1px solid #cddce9}}
-        input,textarea{{display:block;width:100%;margin:6px 0 16px}}textarea{{resize:vertical}}
-        button{{background:#0576c4;color:white;border:none;cursor:pointer}}button:hover{{opacity:.8}}
-        .red{{color:#b63838;background:#fff2f2}}small,span{{color:#536d85}}span{{margin-right:auto}}
-        a,strong{{color:#0875bb;text-decoration:none}}strong{{float:right}}p{{white-space:pre-wrap;overflow-wrap:anywhere;background:#edf6ff;padding:14px;border-radius:10px}}
-        summary{{cursor:pointer;padding:10px 0;color:#0875bb}}.choices button,.choices a{{display:block;text-align:left;width:100%;margin:6px 0;background:#edf6ff;color:#164574;overflow-wrap:anywhere}}
-        .category{{margin-top:12px}}
-        .category summary,.category button,.category a{{display:flex;align-items:center;gap:12px;
-        width:100%;min-height:56px;border:1px solid #bcd7ee;border-radius:13px;padding:12px 16px;
-        background:#f3f8ff;color:#145788;font-size:16px;touch-action:manipulation;list-style:none}}
-        .category summary::-webkit-details-marker{{display:none}}
-        .category summary{{font-weight:600;user-select:none}}
-        .category summary span{{border-radius:16px;background:#dfefff;color:#125787;
-        padding:2px 9px;font-size:14px;text-align:center}}
-        .category summary::after{{content:"";width:9px;height:9px;border:solid currentColor;
-        border-width:0 2px 2px 0;transform:translateY(-2px) rotate(45deg);margin-right:4px}}
-        .category[open] summary{{background:#e0efff;border-color:#6eafe5}}
-        .category[open] summary::after{{transform:translateY(2px) rotate(225deg)}}
-        .category button,.category a{{background:white;border-color:#d4e3ef;margin:8px 0}}
-        .category small{{display:block;padding:12px 16px}}
-        .category :is(summary,button,a):active{{background:#c9e6ff}}
-        .category :is(summary,button,a):focus-visible{{outline:3px solid #1774be;outline-offset:2px}}
-        @media(hover:hover){{.category :is(summary,button,a):hover{{border-color:#2586cd;opacity:1}}}}
-        @media(max-width:740px){{main{{display:block}}}}
-        </style><!--accounts--><header><b>Telegram / 群签到</b><span>账号 {account}</span>{today} · {zone} <a href="{path}">刷新状态</a></header>
-        <article><form method=post>
+        <style>{STYLE}{CLOCK_STYLE}</style><body class=dashboard><!--accounts-->
+        <header>{BRAND}<small>账号 {account} · {today} · {zone}</small><a href="{path}">刷新状态</a></header>
+        <article><form method=post class=tools>
         <input name=link type=url aria-label="消息链接" placeholder="https://t.me/c/群编号/消息编号">
         <button name=action value=lookup>读取消息</button>
         <button name=action value=refresh formnovalidate>刷新群列表</button>
-        </form>{'<p>'+escape(result)+'</p>' if result else ''}{listing}</article>
+        </form>{'<p>'+escape(result)+'</p>' if result else ''}<div class=categories>{listing}</div></article>
         <main><section id=editor><h2>{'编辑任务 #' + edit if edit else '添加签到任务'}</h2>
         <form class=editor method=post><input type=hidden name=task_id value="{edit}">
         {"" if edit else '<label>搜索群名或 @群用户名<input type=search id=groupSearch placeholder="输入部分群名，点击结果填入 ID"></label><div class=choices id=matches></div>'}
@@ -413,17 +385,21 @@ def handler_for(db, account, groups, zone, default, path, client=None):
         <label>群 ID<input id=gid required name=gid list=groups placeholder="选择群或输入负数 ID" value="{escape(selected)}" {'readonly' if edit else ''}></label>
         <datalist id=groups>{options}</datalist>
         <label>群内发送内容<textarea required maxlength=4096 name=message rows=3 placeholder="例如 签到 或 /checkin">{escape(msg)}</textarea></label>
-        <label for=nickname>按发言人昵称查找消息</label><br>
+        <label for=nickname>按发言人昵称查找消息</label>
         <small>查找所选群最近 1000 条消息，每页 15 条。请核对同名用户。</small>
         <input id=nickname placeholder="昵称或 @用户名" aria-label="发言人昵称">
         <button type=button id=find>查找发言</button>
         <div class=choices id=hits aria-live=polite></div>
         <label>回复消息 ID（可选）<br><small>直接签到请留空。回复固定消息时填链接末尾数字，不填用户 ID。</small>
         <input id=reply type=number min=1 max=2147483647 name=reply placeholder="留空直接发到群里" value="{reply or ''}"></label>
-        <label>每日时间<input required type=time name=due value="{due}"></label>
-        <button name=action value=save>{'保存修改并暂停' if edit else '新增并暂停'}</button> <a href="{path}">清空</a><br><br>
+        <label for=due>每日时间</label><input required type=time id=due name=due value="{due}">
+        <button type=button id=timeOpen hidden aria-haspopup=dialog>
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+        <circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>
+        <b id=timeDisplay>{due}</b><small>调整时间 ›</small></button><div class=actions>
+        <button name=action value=save>{'保存修改并暂停' if edit else '新增并暂停'}</button> <a href="{path}">清空</a></div>
         <small>同一群可添加多条任务，分别启用。每条任务独立发送，即使内容相同也会分别发送。过点启用会补发。</small></form></section>
-        <section><h2>我的任务 · {len(rows)}</h2>{cards or '<article>还没有任务。保存后可在这里核对群名和消息。</article>'}</section></main><script nonce="{nonce}">{PICKER}</script></html>"""
+        <section><h2>我的任务 · {len(rows)}</h2>{cards or '<article>还没有任务。保存后可在这里核对群名和消息。</article>'}</section></main>{clock_dialog(zone)}<script nonce="{nonce}">{PICKER}{CLOCK_JS}</script></html>"""
         return web.Response(text=html, content_type="text/html", headers={
             "Cache-Control":"no-store", "Referrer-Policy":"same-origin",
             "Content-Security-Policy":f"script-src 'nonce-{nonce}'; connect-src 'self'; default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"})

@@ -1,3 +1,4 @@
+from theme import ACCOUNT_JS, ACCOUNT_TOOLS, BRAND, STYLE
 from html import escape
 import os
 import asyncio
@@ -29,13 +30,7 @@ class Portal:
         refresh = '' if interactive else '<meta http-equiv=refresh content=3>'
         self.html = f"""<!doctype html><html lang=zh-CN><meta charset=utf-8>{refresh}
         <meta name=viewport content="width=device-width,initial-scale=1">
-        <title>Telegram 群签到</title><style>
-        *{{box-sizing:border-box}}body{{background:#eff5fc;color:#183650;font:16px/1.6 system-ui;margin:0}}
-        main{{width:min(92%,450px);margin:9vh auto;padding:32px;background:white;border-radius:22px;box-shadow:0 15px 60px #174f8720}}
-        b,a{{color:#067ac6}}h1{{font-size:24px}}p,small{{color:#516b81}}img{{width:100%}}
-        input,button{{width:100%;padding:12px;border:1px solid #c8d7e3;border-radius:10px;font:inherit;margin:6px 0 16px}}
-        button{{background:#067ac6;color:white;cursor:pointer}}
-        </style><main><b>Telegram / 群签到</b><!--accounts-->{content}</main></html>"""
+        <title>Telegram 群签到</title><style>{STYLE}</style><main class=login>{BRAND}<!--accounts-->{content}</main></html>"""
 
     async def prompt(self, content):
         token = secrets.token_hex(16)
@@ -218,6 +213,7 @@ class Accounts:
     def home(self):
         counts = {uid:(total, active) for uid,total,active in self.db.execute(
             "SELECT account,COUNT(*),SUM(enabled) FROM tasks GROUP BY account")}
+        nonce = secrets.token_urlsafe(20)
         cards = []
         loading = False
         for p in self.profiles.values():
@@ -241,7 +237,7 @@ class Accounts:
                     info = f"{escape(p.label)} · {info}"
             cards.append(f"""<article class="card"><a href="{p.path}">
                 <div class="row"><i>{escape(label[:1])}</i>
-                <div class="id"><strong>{escape(label)}</strong><small>{info}</small></div>
+                <div class="id"><strong title="{escape(label)}">{escape(label)}</strong> <small title="{info}">{info}</small></div>
                 <span class="{'online' if p.panel else 'waiting'}">{status}</span></div>
                 <footer><small>已启用 {active} / {total} 个任务</small>
                 <b>{'管理任务' if p.panel else '查看登录'} →</b></footer></a>{editor}</article>""")
@@ -251,41 +247,20 @@ class Accounts:
         refresh = '<meta http-equiv=refresh content=5>' if loading else ''
         html = f"""<!doctype html><html lang=zh-CN><meta charset=utf-8>{refresh}
         <meta name=viewport content="width=device-width,initial-scale=1">
-        <title>选择账号 · Telegram 群签到</title><style>
-        *{{box-sizing:border-box}}body{{margin:0;background:#f2f6fc;color:#122d48;font:15px/1.55 system-ui}}
-        main{{max-width:920px;margin:auto;padding:clamp(28px,8vh,88px) 20px}}
-        header,.row,footer{{display:flex;align-items:center;gap:12px}}
-        header,footer{{justify-content:space-between}}header{{margin:22px 0 4px}}
-        h1,p{{margin:0}}h1{{font-size:26px}}p,small{{color:#556b82}}small{{display:block;font-size:13px}}
-        b{{color:#096eb4}}button{{border:0;border-radius:12px;color:white;background:#086fc2;
-        font:inherit;padding:11px 16px;cursor:pointer}}button:hover{{background:#005697}}
-        section{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,350px),1fr));gap:16px;margin-top:24px}}
-        .card,.empty{{padding:22px;background:white;border:1px solid #dbe5f0;border-radius:18px;
-        text-decoration:none;color:inherit;box-shadow:0 4px 16px #16375906}}
-        .card a{{color:inherit;text-decoration:none;display:block}}summary{{cursor:pointer;color:#0866a5;font-size:14px}}
-        details{{margin-top:12px}}details form{{font-size:13px;color:#506983;margin-top:12px}}
-        input{{display:block;width:100%;border-radius:10px;border:1px solid #ccd9e9;padding:10px;font-size:16px;margin:6px 0 12px}}
-        .card:hover,.card:focus-within{{border-color:#1985d7;box-shadow:0 6px 18px #16375912}}
-        .id{{flex:1;min-width:0;overflow-wrap:anywhere}}strong{{font-size:18px}}
-        i{{display:grid;place-items:center;width:44px;height:44px;border-radius:50%;background:#def0ff;color:#0367ad;
-        font:600 20px system-ui}}span{{font-size:12px;padding:4px 10px;border-radius:20px}}
-        .online{{color:#087455;background:#e1f7ef}}.waiting{{color:#915707;background:#fff2d6}}
-        footer{{border-top:1px solid #edf1f6;margin-top:18px;padding-top:14px}}
-        @media(max-width:400px){{.card{{padding:15px}}.row{{gap:8px}}}}
-        </style><main><b>Telegram / 群签到</b><header><h1>选择账号</h1>
+        <title>选择账号 · Telegram 群签到</title><style>{STYLE}</style><main class=home>{BRAND}<header><h1>选择账号 <span id=count>{len(cards)}</span></h1>
         <form method=post><button name=account_action value=add>{button}</button></form></header>
-        <p>选择账号管理任务。其他已登录账号会继续执行签到。</p>
-        <section>{''.join(cards) or empty}</section></main></html>"""
+        <p class=hint>切换账号不影响其他账号的签到任务。</p>
+        {ACCOUNT_TOOLS}<section id=accounts>{''.join(cards) or empty}</section></main>
+        <script nonce="{nonce}">{ACCOUNT_JS}</script></html>"""
         return web.Response(text=html, content_type="text/html", headers={
             "Cache-Control":"no-store", "Referrer-Policy":"same-origin",
-            "Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"})
+            "Content-Security-Policy":f"script-src 'nonce-{nonce}'; default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"})
 
     def navigation(self, selected):
         cancel = ""
         if not selected.uid and selected.slot != 1:
             cancel = '<form method=post><button name=account_action value=cancel>取消添加</button></form>'
-        return f"""<nav style="display:flex;align-items:center;justify-content:space-between;
-            overflow-wrap:anywhere;gap:12px;margin:12px 0 20px">
+        return f"""<nav>
             <a href="{self.path}">← 切换账号</a><b>{escape(self.note(selected.uid) or selected.label or '')}</b>{cancel}</nav>"""
 
     async def handle(self, request):
