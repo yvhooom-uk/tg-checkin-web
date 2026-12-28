@@ -383,7 +383,7 @@ def handler_for(db, account, groups, zone, default, path, client=None):
         a,strong{{color:#0875bb;text-decoration:none}}strong{{float:right}}p{{white-space:pre-wrap;overflow-wrap:anywhere;background:#edf6ff;padding:14px;border-radius:10px}}
         summary{{cursor:pointer;padding:10px 0;color:#0875bb}}.choices button,.choices a{{display:block;text-align:left;width:100%;margin:6px 0;background:#edf6ff;color:#164574;overflow-wrap:anywhere}}
         @media(max-width:740px){{main{{display:block}}}}
-        </style><header><b>Telegram / 群签到</b><span>账号 {account}</span>{today} · {zone} <a href="{path}">刷新状态</a></header>
+        </style><!--accounts--><header><b>Telegram / 群签到</b><span>账号 {account}</span>{today} · {zone} <a href="{path}">刷新状态</a></header>
         <article><form method=post>
         <input name=link type=url aria-label="消息链接" placeholder="https://t.me/c/群编号/消息编号">
         <button name=action value=lookup>读取消息</button>

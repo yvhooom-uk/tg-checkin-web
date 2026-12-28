@@ -313,3 +313,73 @@ class Tests(IsolatedAsyncioTestCase):
             await tick(client,db,1,{-2:("group","hello")},datetime(2026,1,1,12),time(0),task_id=tid)
         client.send_message.assert_not_called()
         db.close()
+
+    async def test_account_home(self):
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from types import SimpleNamespace as Entry
+        from portal import Accounts
+        with TemporaryDirectory() as folder, patch("portal.TelegramClient") as factory:
+            root = Path(folder)
+            db = sqlite3.connect(root / "history.db")
+            db.execute("CREATE TABLE credentials(id INTEGER PRIMARY KEY, aid INTEGER, hash TEXT)")
+            db.execute("INSERT INTO credentials VALUES (1,123,?)",("a"*32,))
+            db.commit()
+            db.close()
+            def setup(path,aid,key,**kwargs):
+                c = AsyncMock()
+                c.is_user_authorized.return_value = True
+                c.get_me.return_value = Entry(id=aid,first_name=f"昵称{aid}")
+                async def dialogs():
+                    yield Entry(id=-2,entity="group",name="group",is_group=True)
+                c.iter_dialogs = dialogs
+                return c
+            factory.side_effect = setup
+            for first in (True,False):
+                hub = Accounts(root,root,AsyncMock(),"/")
+                app = web.Application()
+                hub.routes(app)
+                hub.start()
+                try:
+                    async with TestClient(TestServer(app)) as browser:
+                        origin = {"Origin":str(browser.make_url("/").origin())}
+                        async def post(path,**fields):
+                            return await browser.post(path,headers=origin,data=fields)
+                        home = await (await browser.get("/")).text()
+                        self.assertIn("选择账号",home)
+                        self.assertNotIn("我的任务",home)
+                        self.assertIn("昵称123",home)
+                        if first:
+                            await post("/",account_action="add")
+                            await post("/accounts/2",token=hub.profiles[2].answer[0],
+                                       api_id="456",api_hash="b"*32)
+                            await post("/accounts/2",account_action="note",note='工作<号>')
+                            await post("/accounts/1",action="save",gid="-2",message="only-one",due="00:01")
+                            await post("/accounts/2",action="save",gid="-2",message="only-two",due="00:01")
+                            denied=await post("/accounts/2",action="on",gid="-2",task_id="1")
+                            self.assertEqual(denied.status,409)
+                            for slot in (1,2):
+                                await post(f"/accounts/{slot}",action="on",gid="-2",task_id=str(slot))
+                        a = await (await browser.get("/accounts/1")).text()
+                        b = await (await browser.get("/accounts/2")).text()
+                        self.assertIn("only-one",a)
+                        self.assertNotIn("only-two",a)
+                        self.assertIn("only-two",b)
+                        self.assertNotIn("only-one",b)
+                        self.assertIn("工作&lt;号&gt;",b)
+                        self.assertNotIn("工作",a)
+                        self.assertFalse(hub.register(hub.profiles[2],Entry(id=123),123,"x"))
+                        self.assertEqual((await (await browser.get("/")).text()).count("已启用 1 / 1"),2)
+                        self.assertTrue(all(not w.done() for w in hub.workers.values()))
+                        if not first:
+                            await post("/accounts/2",account_action="note",note="")
+                            self.assertNotIn("工作",await (await browser.get("/")).text())
+                            await post("/",account_action="add")
+                            await post("/accounts/3",account_action="cancel")
+                            self.assertEqual(len(hub.profiles),2)
+                finally:
+                    await hub.close()
+            self.assertEqual([c.args[1] for c in factory.call_args_list],[123,456,123,456])
+            self.assertEqual(len(set(c.args[0] for c in factory.call_args_list)),2)

@@ -1,3 +1,4 @@
+from html import escape
 import os
 import asyncio
 import base64
@@ -19,6 +20,7 @@ from panel import handler_for, install, schedule
 class Portal:
     def __init__(self):
         self.path = "/" + secrets.token_urlsafe(24)
+        self.slot, self.uid, self.manager = 1, None, None
         self.panel = None
         self.answer = None
         self.page("正在初始化…")
@@ -33,7 +35,7 @@ class Portal:
         b,a{{color:#067ac6}}h1{{font-size:24px}}p,small{{color:#516b81}}img{{width:100%}}
         input,button{{width:100%;padding:12px;border:1px solid #c8d7e3;border-radius:10px;font:inherit;margin:6px 0 16px}}
         button{{background:#067ac6;color:white;cursor:pointer}}
-        </style><main><b>Telegram / 群签到</b>{content}</main></html>"""
+        </style><main><b>Telegram / 群签到</b><!--accounts-->{content}</main></html>"""
 
     async def prompt(self, content):
         token = secrets.token_hex(16)
@@ -61,10 +63,10 @@ class Portal:
         warning = ""
         while True:
             data = await self.prompt(f"""<h1>连接你的账号</h1>{warning}
-            <p>在 <a href="https://my.telegram.org/apps" target="_blank" rel="noreferrer">Telegram 官方网站 ↗</a> 获取应用信息。</p>
+            <p>在 <a href="https://my.telegram.org/apps" rel="noreferrer">Telegram 官方网站 ↗</a> 获取应用信息。</p>
             <label>API ID<input name=api_id inputmode=numeric required></label>
             <label>API Hash<input type=password name=api_hash autocomplete=off required></label>
-            <button>继续登录</button><small>成功登录后保存在本机。请勿分享本页网址。</small>""")
+            <button>继续登录</button><small>成功登录后保存在运行程序的设备上。请使用目标账号扫码。</small>""")
             aid = data.get("api_id","").strip()
             key = data.get("api_hash","").strip()
             if re.fullmatch("[0-9]{1,10}", aid) and 0 < int(aid) < 2**31 and re.fullmatch("[a-fA-F0-9]{32}", key):
@@ -103,20 +105,32 @@ class Portal:
         config = root / "config.toml"
         cfg = tomllib.loads(config.read_text("utf8")) if config.exists() else {}
         aid, key = cfg.get("api_id"), cfg.get("api_hash")
+        if self.slot != 1:
+            aid = key = None
         saved = sqlite3.connect(directory / "history.db")
         saved.execute("CREATE TABLE IF NOT EXISTS credentials(id INTEGER PRIMARY KEY, aid INTEGER, hash TEXT)")
-        aid, key = saved.execute("SELECT aid,hash FROM credentials WHERE id=1").fetchone() or (aid,key)
+        aid, key = saved.execute("SELECT aid,hash FROM credentials WHERE id=?", (self.slot,)).fetchone() or (aid,key)
         saved.close()
         while True:
             if not aid or not key:
                 aid, key = await self.configure()
-            client = TelegramClient(str(directory / "telegram"), aid, key, flood_sleep_threshold=0)
+            filename = "telegram" if self.slot == 1 else f"telegram_{self.slot}"
+            client = TelegramClient(str(directory / filename), aid, key, flood_sleep_threshold=0)
             try:
                 await client.connect()
-                if not await client.is_user_authorized():
+                scanned = not await client.is_user_authorized()
+                if scanned:
                     await self.scan(client)
                 self.page("<h1>登录成功，正在读取群组…</h1>")
-                account = (await client.get_me()).id
+                me = await client.get_me()
+                account = me.id
+                if self.manager and not self.manager.register(self, me, aid, key):
+                    if scanned:
+                        await client.log_out()
+                    else:
+                        await client.disconnect()
+                    await self.prompt("<h1>账号已添加或与原账号不符</h1><p>请切换到已有账号，或用正确的账号重新扫码。</p><button>重新尝试</button>")
+                    continue
                 groups = {d.id:d async for d in client.iter_dialogs() if d.is_group}
                 break
             except Exception as exc:
@@ -133,7 +147,7 @@ class Portal:
         db = sqlite3.connect(directory / "history.db")
         try:
             install(db)
-            if (aid,key) != (cfg.get("api_id"),cfg.get("api_hash")):
+            if not self.manager and (aid,key) != (cfg.get("api_id"),cfg.get("api_hash")):
                 # Keep existing CLI configuration intact.
                 db.execute("CREATE TABLE IF NOT EXISTS credentials(id INTEGER PRIMARY KEY, aid INTEGER, hash TEXT)")
                 db.execute("INSERT OR REPLACE INTO credentials VALUES (1,?,?)", (aid,key))
@@ -146,6 +160,190 @@ class Portal:
             self.panel = None
             db.close()
             await client.disconnect()
+
+
+class Accounts:
+    """Route requests to fixed profiles. Only a verified Telegram ID may run its tasks."""
+    def __init__(self, root, directory, tick, path):
+        self.root, self.directory, self.tick, self.path = root, directory, tick, path
+        self.db = sqlite3.connect(directory / "history.db")
+        install(self.db)
+        with self.db:
+            self.db.execute("""CREATE TABLE IF NOT EXISTS profiles(
+                slot INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER UNIQUE, label TEXT)""")
+            self.db.execute("INSERT OR IGNORE INTO profiles(slot) VALUES(1)")
+            self.db.execute("""CREATE TABLE IF NOT EXISTS account_notes(
+                uid INTEGER PRIMARY KEY, note TEXT NOT NULL)""")
+        self.profiles = {}
+        self.workers = {}
+
+    def start(self):
+        for slot, uid, label in self.db.execute("SELECT slot,uid,label FROM profiles ORDER BY slot"):
+            self.spawn(slot, uid, label)
+
+    def spawn(self, slot, uid=None, label=None):
+        portal = Portal()
+        portal.slot, portal.uid, portal.label = slot, uid, label
+        portal.manager = self
+        portal.path = self.path.rstrip("/") + f"/accounts/{slot}"
+        self.profiles[slot] = portal
+        self.workers[slot] = asyncio.create_task(self.supervise(portal))
+        return portal
+
+    async def supervise(self, portal):
+        while True:
+            try:
+                await portal.run(self.root, self.directory, self.tick)
+            except Exception as exc:
+                reason = f"限流，请等待 {exc.seconds} 秒" if isinstance(exc, errors.FloodWaitError) else type(exc).__name__
+                await portal.prompt(f"<h1>此账号已暂停</h1><p>{reason}</p><button>重新连接</button>")
+
+    def register(self, portal, me, aid, key):
+        uid = me.id
+        if portal.uid is not None and portal.uid != uid:
+            return False
+        if any(p is not portal and p.uid == uid for p in self.profiles.values()):
+            return False
+        label = getattr(me, "first_name", None) or getattr(me, "username", None) or "账号"
+        with self.db:
+            self.db.execute("UPDATE profiles SET uid=?,label=? WHERE slot=?", (uid,label,portal.slot))
+            self.db.execute("INSERT OR REPLACE INTO credentials VALUES(?,?,?)", (portal.slot,aid,key))
+        portal.uid, portal.label = uid, label
+        return True
+
+    def note(self, uid):
+        row = self.db.execute("SELECT note FROM account_notes WHERE uid=?", (uid,)).fetchone()
+        return row[0] if row else ""
+
+    def home(self):
+        counts = {uid:(total, active) for uid,total,active in self.db.execute(
+            "SELECT account,COUNT(*),SUM(enabled) FROM tasks GROUP BY account")}
+        cards = []
+        loading = False
+        for p in self.profiles.values():
+            busy = p.panel is None and p.answer is None
+            loading |= busy
+            if not p.uid and p.answer and p.slot == 1 and len(self.profiles) == 1:
+                continue
+            total, active = counts.get(p.uid, (0,0))
+            note = self.note(p.uid)
+            label = note or p.label or "新账号"
+            status = "运行中" if p.panel else ("连接中" if busy else "待登录或重连")
+            info = f"ID {p.uid}" if p.uid else "继续完成登录"
+            editor = ""
+            if p.uid:
+                editor = f"""<details><summary>{'编辑备注' if note else '设置备注'}</summary>
+                    <form method=post action="{p.path}">
+                    <label>仅在本后台显示，留空保存可清除
+                    <input name=note maxlength=40 value="{escape(note)}" placeholder="例如：日常号"></label>
+                    <button name=account_action value=note>保存备注</button></form></details>"""
+                if note:
+                    info = f"{escape(p.label)} · {info}"
+            cards.append(f"""<article class="card"><a href="{p.path}">
+                <div class="row"><i>{escape(label[:1])}</i>
+                <div class="id"><strong>{escape(label)}</strong><small>{info}</small></div>
+                <span class="{'online' if p.panel else 'waiting'}">{status}</span></div>
+                <footer><small>已启用 {active} / {total} 个任务</small>
+                <b>{'管理任务' if p.panel else '查看登录'} →</b></footer></a>{editor}</article>""")
+        pending = any(not p.uid for p in self.profiles.values())
+        button = "继续添加" if pending and cards else "＋ 添加账号"
+        empty = '<p class="empty">添加第一个 Telegram 账号，扫码后即可创建签到任务。</p>'
+        refresh = '<meta http-equiv=refresh content=5>' if loading else ''
+        html = f"""<!doctype html><html lang=zh-CN><meta charset=utf-8>{refresh}
+        <meta name=viewport content="width=device-width,initial-scale=1">
+        <title>选择账号 · Telegram 群签到</title><style>
+        *{{box-sizing:border-box}}body{{margin:0;background:#f2f6fc;color:#122d48;font:15px/1.55 system-ui}}
+        main{{max-width:920px;margin:auto;padding:clamp(28px,8vh,88px) 20px}}
+        header,.row,footer{{display:flex;align-items:center;gap:12px}}
+        header,footer{{justify-content:space-between}}header{{margin:22px 0 4px}}
+        h1,p{{margin:0}}h1{{font-size:26px}}p,small{{color:#556b82}}small{{display:block;font-size:13px}}
+        b{{color:#096eb4}}button{{border:0;border-radius:12px;color:white;background:#086fc2;
+        font:inherit;padding:11px 16px;cursor:pointer}}button:hover{{background:#005697}}
+        section{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,350px),1fr));gap:16px;margin-top:24px}}
+        .card,.empty{{padding:22px;background:white;border:1px solid #dbe5f0;border-radius:18px;
+        text-decoration:none;color:inherit;box-shadow:0 4px 16px #16375906}}
+        .card a{{color:inherit;text-decoration:none;display:block}}summary{{cursor:pointer;color:#0866a5;font-size:14px}}
+        details{{margin-top:12px}}details form{{font-size:13px;color:#506983;margin-top:12px}}
+        input{{display:block;width:100%;border-radius:10px;border:1px solid #ccd9e9;padding:10px;font-size:16px;margin:6px 0 12px}}
+        .card:hover,.card:focus-within{{border-color:#1985d7;box-shadow:0 6px 18px #16375912}}
+        .id{{flex:1;min-width:0;overflow-wrap:anywhere}}strong{{font-size:18px}}
+        i{{display:grid;place-items:center;width:44px;height:44px;border-radius:50%;background:#def0ff;color:#0367ad;
+        font:600 20px system-ui}}span{{font-size:12px;padding:4px 10px;border-radius:20px}}
+        .online{{color:#087455;background:#e1f7ef}}.waiting{{color:#915707;background:#fff2d6}}
+        footer{{border-top:1px solid #edf1f6;margin-top:18px;padding-top:14px}}
+        @media(max-width:400px){{.card{{padding:15px}}.row{{gap:8px}}}}
+        </style><main><b>Telegram / 群签到</b><header><h1>选择账号</h1>
+        <form method=post><button name=account_action value=add>{button}</button></form></header>
+        <p>选择账号管理任务。其他已登录账号会继续执行签到。</p>
+        <section>{''.join(cards) or empty}</section></main></html>"""
+        return web.Response(text=html, content_type="text/html", headers={
+            "Cache-Control":"no-store", "Referrer-Policy":"same-origin",
+            "Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"})
+
+    def navigation(self, selected):
+        cancel = ""
+        if not selected.uid and selected.slot != 1:
+            cancel = '<form method=post><button name=account_action value=cancel>取消添加</button></form>'
+        return f"""<nav style="display:flex;align-items:center;justify-content:space-between;
+            overflow-wrap:anywhere;gap:12px;margin:12px 0 20px">
+            <a href="{self.path}">← 切换账号</a><b>{escape(self.note(selected.uid) or selected.label or '')}</b>{cancel}</nav>"""
+
+    async def handle(self, request):
+        if request.method == "POST":
+            if request.headers.get("Origin") != request.get("expected_origin", "http://" + request.host):
+                raise web.HTTPForbidden()
+            action = (await request.post()).get("account_action")
+        else:
+            action = None
+        if request.path == self.path:
+            if action == "add":
+                pending = next((p for p in self.profiles.values() if not p.uid), None)
+                if pending is None:
+                    with self.db:
+                        slot = self.db.execute("INSERT INTO profiles DEFAULT VALUES").lastrowid
+                    pending = self.spawn(slot)
+                raise web.HTTPSeeOther(pending.path)
+            if request.method == "POST":
+                raise web.HTTPConflict(text="页面已更新，请返回首页重新选择账号。")
+            return self.home()
+        portal = self.profiles.get(int(request.match_info["slot"]))
+        if not portal or request.path != portal.path:
+            raise web.HTTPNotFound()
+        if action == "note" and portal.uid:
+            note = (await request.post()).get("note", "")
+            if not isinstance(note,str) or len(note) > 40:
+                raise web.HTTPBadRequest(text="备注最多 40 个字符。")
+            with self.db:
+                if note.strip():
+                    self.db.execute("INSERT OR REPLACE INTO account_notes VALUES(?,?)",
+                                    (portal.uid, note.strip()))
+                else:
+                    self.db.execute("DELETE FROM account_notes WHERE uid=?", (portal.uid,))
+            raise web.HTTPSeeOther(self.path)
+        if action == "cancel" and portal.slot != 1 and portal.uid is None:
+            worker = self.workers[portal.slot]
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+            with self.db:
+                self.db.execute("DELETE FROM profiles WHERE slot=? AND uid IS NULL", (portal.slot,))
+            self.profiles.pop(portal.slot, None)
+            self.workers.pop(portal.slot, None)
+            raise web.HTTPSeeOther(self.path)
+        response = await portal.handle(request)
+        if response.content_type == "text/html":
+            response.text = response.text.replace("<!--accounts-->", self.navigation(portal), 1)
+        return response
+
+    def routes(self, app):
+        for route in (self.path, self.path.rstrip("/") + "/accounts/{slot:[0-9]+}"):
+            app.router.add_get(route, self.handle)
+            app.router.add_post(route, self.handle)
+
+    async def close(self):
+        for worker in self.workers.values():
+            worker.cancel()
+        await asyncio.gather(*self.workers.values(), return_exceptions=True)
+        self.db.close()
 
 
 def protect(password, domain=""):
@@ -178,21 +376,18 @@ async def launch(root, directory, tick):
         middleware.append(protect(password, os.getenv("TG_DOMAIN", "")))
         portal.path = "/"
     app = web.Application(client_max_size=65536, middlewares=middleware)
-    app.router.add_get(portal.path, portal.handle)
-    app.router.add_post(portal.path, portal.handle)
+    accounts = Accounts(root, directory, tick, portal.path)
+    accounts.routes(app)
     runner = web.AppRunner(app)
     await runner.setup()
     try:
         await web.TCPSite(runner, "127.0.0.1", 8765 if server else 0).start()
         url = f"http://127.0.0.1:{runner.addresses[0][1]}{portal.path}"
         print("管理页面", url, flush=True)
+        accounts.start()
         if not server:
             asyncio.create_task(asyncio.to_thread(webbrowser.open, url))
-        while True:
-            try:
-                await portal.run(root, directory, tick)
-            except Exception as exc:
-                reason = f"限流，请等待 {exc.seconds} 秒" if isinstance(exc, errors.FloodWaitError) else type(exc).__name__
-                await portal.prompt(f"<h1>服务已暂停</h1><p>{reason}</p><button>重新连接</button>")
+        await asyncio.Event().wait()
     finally:
         await runner.cleanup()
+        await accounts.close()
