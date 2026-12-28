@@ -6,23 +6,54 @@
 
 ## 一键安装（Linux 服务器或本机）
 
-**第一次安装**，用 root 登录自己的 VPS，在 SSH 终端粘贴整行并回车。已安装的用户直接运行 `tg-update`，请勿在其他目录重复安装。
+**已有部署？** 在原服务器上运行 `tg-update` 即可。Windows 和 macOS 请看[桌面启动器](#local)。
+
+### 第一步 · 启动向导
+
+首次安装公版无需 GitHub 账号或 SSH 部署密钥。用 root 登录自己的 VPS，在 **Bash** 终端复制下面一行并回车。脚本会以当前用户权限运行，可先[查看脚本内容](install.sh)。
 
 ```bash
-(f=$(mktemp) && trap 'rm -f "$f"' EXIT && curl -fsSL https://raw.githubusercontent.com/yvhooom-uk/tg-checkin-web/main/install.sh -o "$f" && bash "$f")
+bash <(curl -fsSL https://raw.githubusercontent.com/yvhooom-uk/tg-checkin-web/main/install.sh)
 ```
 
-需要 Bash 和 curl。新装 Debian / Ubuntu 建议使用 root，若提示找不到 curl，先执行 `apt-get update && apt-get install -y curl ca-certificates`。向导会提示是否用 apt 补齐依赖，新装 Docker 时可能添加 Docker 官方软件源。其他 Linux 请预装 Git、curl、iproute2、Docker Engine 和 Compose v2。可先[查看安装脚本](install.sh)。
+- 如果提示 `curl: command not found`，在 Debian / Ubuntu 上先执行 `apt-get update && apt-get install -y curl ca-certificates`，然后重试。
+- 如果提示 `syntax error`，先输入 `bash` 并回车，再粘贴安装命令。请保留交互终端，向导需要读取你的选择。
+- Debian / Ubuntu 缺少依赖时，向导会询问是否通过 apt 安装，必要时添加 Docker 官方软件源。其他 Linux 请预装 Git、curl、iproute2、Docker Engine 和 Compose v2。
+
+### 第二步 · 选择访问方式
 
 | 输入 | 适合场景 | 怎么打开 |
 | --- | --- | --- |
 | **1** 或回车 | **有域名，推荐** | 先把子域名的 A 记录指向 VPS，Cloudflare 选灰云，放行并留空 TCP 80、443。按提示输入纯域名，证书就绪后直接打开 HTTPS 网址 |
-| **2** | 在 Linux 电脑上试用 | 在运行脚本的电脑打开 `http://127.0.0.1:8765/`。通过 SSH 连接远程 VPS 请选 3 |
+| **2** | 在 Linux 电脑上试用 | 在运行脚本的电脑打开 `http://127.0.0.1:8765/`。远程 VPS 无域名时选 3 |
 | **3** | VPS 没有域名 | 按终端提示在电脑或手机上建立 [SSH 本地转发](#ssh)，再打开本地网址。无需开放 8765 |
 | **4** | 已有宝塔、1Panel 或 Nginx | 输入域名，再按[反代说明](VPS.md#自备-https-反向代理)配置证书和转发 |
 | **0** | 退出 | 不开始安装 |
 
-等待终端显示访问方式、用户名 `admin` 和随机生成的密码。复制到密码管理器，别分享终端截图。浏览器出现登录框时先填后台凭据，再按[首次登录](#login)连接 Telegram。**修改密码**请在「选择账号」右上角点击「修改后台密码」。root 默认安装目录为 `/root/tg-checkin-web`，查看日志前先执行 `cd ~/tg-checkin-web`。重跑向导会显示当前密码，普通更新不会打印密码。
+### 第三步 · 打开后台
+
+选择 **1** 时，输入自己的子域名，例如 `checkin.example.com`。只填域名，不加 `https://`、端口或路径。证书就绪后，终端会显示类似下面的结果。
+
+```text
+────────  群签到后台已启动  ────────
+访问网址  https://checkin.example.com/
+用户名    admin
+密码      （这里显示本机随机生成的密码）
+项目目录  /root/tg-checkin-web
+后续更新  tg-update
+```
+
+1. 用浏览器打开终端给出的实际地址。选 **3** 先建立 SSH 转发，选 **4** 先完成反代配置。
+2. 在浏览器登录框输入 `admin` 和终端显示的密码。请保存密码，勿分享终端截图。
+3. 进入「选择账号」，按[首次登录](#login)连接 Telegram，再[创建签到任务](#first)。想换密码，点击右上角「修改后台密码」。
+
+### 更新与找回密码
+
+使用原安装账号在 SSH 终端执行以下命令。更新会保留账号和任务，不会打印密码。
+
+```bash
+tg-update
+```
 
 忘记后台密码时，用原来的 root 账号登录 SSH，执行以下命令即可查看当前密码，无需重装。
 
@@ -30,21 +61,25 @@
 cd ~/tg-checkin-web && docker compose exec -T checkin cat /app/private/admin.txt
 ```
 
-Windows 和 macOS 请直接看[桌面启动器](#local)。以下为手动安装与详细配置，已完成向导无需重复执行。
+重跑向导会显示当前密码。root 默认安装目录为 `/root/tg-checkin-web`。查看日志前先执行 `cd ~/tg-checkin-web`，详见[维护与排错](#ops)。
+
+## 其他安装方式
+
+已完成向导可直接跳到[首次登录](#login)，无需重复安装。
 
 | 方式 | 适合谁 | 访问入口 |
 | --- | --- | --- |
-| [① 自定义域名 + 自动 HTTPS](#domain) | 有域名和独立 VPS，希望自动申请、续签证书 | `https://你的域名` |
-| [② 已有网站反向代理](#proxy) | 已用 Nginx、宝塔或 1Panel 管理 HTTPS | `https://你的域名` |
-| [③ SSH 隧道](#ssh) | 没有域名或不想公开后台 | 本地转发后访问 `http://127.0.0.1:8765/` |
-| [④ 本机运行](#local) | Windows、macOS、Linux 电脑试用 | 启动器生成的本机网址 |
-| [⑤ 命令行](#cli) | 希望用配置文件管理群列表 | 终端 |
+| [自定义域名 + 自动 HTTPS](#domain) | 有域名和独立 VPS，希望自动申请、续签证书 | `https://你的域名` |
+| [已有网站反向代理](#proxy) | 已用 Nginx、宝塔或 1Panel 管理 HTTPS | `https://你的域名` |
+| [SSH 隧道](#ssh) | 没有域名或不想公开后台 | 本地转发后访问 `http://127.0.0.1:8765/` |
+| [本机运行](#local) | Windows、macOS、Linux 电脑试用 | 启动器生成的本机网址 |
+| [命令行](#cli) | 希望用配置文件管理群列表 | 终端 |
 
 [首次登录](#login) · [添加签到任务](#first) · [更新与排错](#ops) · [VPS 详细配置](VPS.md)
 
 > **账号安全**　一个管理员可管理自己的多个 Telegram 账号。能进入后台的人可查看和操作所有已添加的账号，请勿把后台作为多人共享服务。请自行部署，勿分享管理员密码、API Hash、二维码、验证码、两步验证密码或会话文件。公网模式会向所有人显示认证入口，务必保留强密码和 HTTPS。所有 VPS 方式均无需开放 8765 端口。
 
-## 手动安装准备（方式 ① 至 ③）
+## 手动安装准备（VPS）
 
 准备能连接 Telegram 的 Linux VPS，安装 Git、Docker Engine 和 Docker Compose v2。执行 `docker info` 和 `docker compose version` 确认 Docker 可用。首次安装时，在 VPS 上执行以下命令。已安装的用户直接进入原目录，无需重新克隆。
 
@@ -55,10 +90,10 @@ git clone https://github.com/yvhooom-uk/tg-checkin-web.git && cd tg-checkin-web
 以下三种方式**任选一种**，都在项目目录执行。
 
 <a id="domain"></a>
-### ① 自定义域名 + 自动 HTTPS（推荐）
+### 自定义域名 + 自动 HTTPS（推荐）
 
 1. 给自己的子域名添加 A 记录，指向 VPS 公网 IPv4。Cloudflare 选择「仅 DNS」灰云。若有 AAAA 记录，请确认 IPv6 也能访问这台服务器。
-2. 确保服务器和云防火墙放行 TCP 80、443，且端口空闲。需要 `ss` 和 `curl`。如果端口已由网站面板占用，选方式 ②。
+2. 确保服务器和云防火墙放行 TCP 80、443，且端口空闲。需要 `ss` 和 `curl`。如果端口已由网站面板占用，请看[已有反向代理](#proxy)。
 3. 运行以下命令，按提示输入自己的域名，例如 `checkin.example.com`。不要输入协议、端口或路径。
 
 ```sh
@@ -68,7 +103,7 @@ sh enable-https.sh
 也可以直接运行 `sh enable-https.sh checkin.example.com`，请先替换示例域名。脚本会部署后台和 Caddy，配置证书自动申请与续期。等到「HTTPS 已就绪」后，用手机打开脚本显示的网址。若有证书警告，请停止登录并检查 DNS 和防火墙。
 
 <a id="proxy"></a>
-### ② 已有 Nginx、宝塔或 1Panel
+### 已有 Nginx、宝塔或 1Panel
 
 为独立子域名配置 DNS 和 HTTPS 证书。在新安装的项目目录将示例域名换成自己的域名。已有 `.env` 时手动编辑，保留其他配置。
 
@@ -79,7 +114,7 @@ sh enable-https.sh
 用同一台机器上的反向代理转发到 `http://127.0.0.1:8765`，保留原始 Host，设置 `X-Forwarded-Proto: https`。参见 [Nginx 配置与模式切换](VPS.md)。不要同时启用内置 Caddy。
 
 <a id="ssh"></a>
-### ③ SSH 隧道（无域名）
+### SSH 隧道（无域名）
 
 在 VPS 项目目录执行 `sh deploy.sh`。然后在自己的电脑上运行下面的命令，把用户名和服务器地址替换成实际值。
 
@@ -100,7 +135,7 @@ docker compose exec checkin cat /app/private/admin.txt
 在「选择账号 → 修改后台密码」输入当前密码和两次新密码（16–128 位英文、数字或符号，无空格）。保存后旧密码立即失效，所有设备重新登录，已连接的 Telegram 账号和任务不受影响。如果浏览器仍使用旧凭据，请关闭该站点的浏览器窗口或使用无痕窗口。为便于服务器管理员找回密码，当前密码以明文保存在数据卷的 `admin.txt`，请使用独立密码并保护好主机和备份。
 
 <a id="local"></a>
-## ④ 本机启动
+## 本机启动
 
 准备 Python 3.11 或更高版本、能连接 Telegram 的网络，以及一部已登录 Telegram 的手机。从 GitHub 的 **Code → Download ZIP** 下载并解压，或用 Git 克隆仓库。
 
@@ -133,6 +168,7 @@ docker compose exec checkin cat /app/private/admin.txt
 ### 多账号管理与本地备注
 
 - 在任务页点击「切换账号」回到首页，点击「＋ 添加账号」，填写要用的 API ID 和 API Hash，再用目标 Telegram 账号扫码。应用凭据用于连接 Telegram，实际登录身份以扫码账号为准。同一 Telegram 账号不能重复添加。
+- 在首页按昵称、备注或账号 ID 搜索。点击搜索框右侧的图标切换列表和网格，浏览器会记住视图偏好。
 - 选择账号卡片即可在当前页面进入它的任务列表。每个账号有独立会话、群列表、任务和发送记录。切换账号不会暂停其他账号的任务。重启后所有已授权账号自动尝试连接。
 - 点击「设置备注」或「编辑备注」，可填写最多 40 个字符，留空保存即可清除。备注存放在部署端的数据库中，同一后台的不同设备均可见。备注不会写入 Telegram 昵称或发到群里。
 - 各账号共用后台管理员密码和时区。命令行模式只使用第一个账号的会话。
@@ -208,7 +244,7 @@ tg-update
 如怀疑会话泄露，请立即在手机 Telegram 的「设置 → 设备」中终止对应会话。停止容器或关闭浏览器不会撤销 Telegram 授权。提交 Issue 时请先遮盖账号、群信息、链接中的令牌和登录凭据。
 
 <a id="cli"></a>
-## ⑤ 命令行模式
+## 命令行模式
 
 网页用户可跳过本节。命令行模式使用 `config.toml` 中的群列表，每条任务可单独设置 time，省略时使用全局时间。网页任务独立保存在数据库中。两个模式共用本地会话，但分别去重，请避免同时运行。
 
