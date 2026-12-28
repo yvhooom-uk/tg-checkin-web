@@ -140,7 +140,7 @@ class Portal:
                 db.commit()
             zone = ZoneInfo(cfg.get("timezone","Asia/Shanghai"))
             default = time.fromisoformat(cfg.get("time","09:00"))
-            self.panel = handler_for(db, account, groups, zone, default, self.path)
+            self.panel = handler_for(db, account, groups, zone, default, self.path, client)
             await schedule(client, account, groups, zone, db, tick)
         finally:
             self.panel = None

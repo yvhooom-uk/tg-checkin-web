@@ -66,17 +66,24 @@ async def tick(client, db, account, jobs, now, due):
     for gid, job in jobs.items():
         entity, msg, *target = job
         key = (account, gid, now.date().isoformat())
+        reply = target[0] if target else None
         with db:
+            db.execute("""CREATE TABLE IF NOT EXISTS attempt_info(
+                account INTEGER,gid INTEGER,day TEXT,at TEXT,body TEXT,reply INTEGER,due TEXT,token TEXT,
+                PRIMARY KEY(account,gid,day))""")
             if not db.execute("INSERT OR IGNORE INTO attempts VALUES (?,?,?, 'pending')", key).rowcount:
                 continue
+            db.execute("INSERT OR REPLACE INTO attempt_info VALUES(?,?,?,?,?,?,?,hex(randomblob(16)))",
+                       (*key, now.strftime("%H:%M:%S"), msg, reply, due.strftime("%H:%M")))
         try:
-            reply = target[0] if target else None
             if reply:
                 original = await client.get_messages(entity, ids=reply)
                 if not original or original.chat_id != gid:
                     raise ValueError("找不到指定群消息")
-            await client.send_message(entity, msg, parse_mode=None, link_preview=False, reply_to=reply)
+            sent = await client.send_message(entity, msg, parse_mode=None, link_preview=False, reply_to=reply)
             result = "已发送"
+            if reply and getattr(sent, "reply_to_msg_id", None) != reply:
+                result = "消息已发出，未确认引用目标，请检查群内消息"
         except errors.FloodWaitError as exc:
             print(f"触发限流，停止运行，至少等待 {exc.seconds} 秒。", flush=True)
             raise
