@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 import qrcode
 from aiohttp import web
 from telethon import TelegramClient, errors
+from alerts import Alerts
 from panel import cooldown, defer_account, handler_for, install, schedule
 
 TRANSIENT = (OSError, errors.ServerError, errors.TimedOutError)
@@ -180,10 +181,14 @@ class Accounts:
             self.db.execute("INSERT OR IGNORE INTO profiles(slot) VALUES(1)")
             self.db.execute("""CREATE TABLE IF NOT EXISTS account_notes(
                 uid INTEGER PRIMARY KEY, note TEXT NOT NULL)""")
+            self.db.execute("CREATE TABLE IF NOT EXISTS account_order(slot INTEGER PRIMARY KEY, position INTEGER)")
+        self.alerts = Alerts(self.db, root)
+        self.monitor = None
         self.profiles = {}
         self.workers = {}
 
     def start(self):
+        self.monitor = asyncio.create_task(self.alerts.run())
         for slot, uid, label in self.db.execute("SELECT slot,uid,label FROM profiles ORDER BY slot"):
             self.spawn(slot, uid, label)
 
@@ -242,6 +247,52 @@ class Accounts:
         row = self.db.execute("SELECT note FROM account_notes WHERE uid=?", (uid,)).fetchone()
         return row[0] if row else ""
 
+    def ordered(self):
+        positions = dict(self.db.execute("SELECT slot,position FROM account_order"))
+        return sorted(self.profiles.values(), key=lambda p: (positions.get(p.slot, 1 << 60), p.slot))
+
+    def preferences(self, content):
+        return web.Response(content_type="text/html", text=f"""<!doctype html><html lang=zh-CN>
+        <meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+        <title>账号设置 · 群签到</title><style>{STYLE}
+        .prefs{{max-width:600px;margin:16px auto}}.prefs h1{{font-size:22px;margin:18px 0 10px}}
+        .prefs p,.prefs small{{margin:8px 0 14px}}.prefs button{{margin:4px 0}}
+        .rank{{display:flex;align-items:center;gap:6px;border-top:1px solid var(--edge);padding:9px 0}}
+        .rank div{{min-width:0;flex:1}}.rank small{{margin:0}}.rank button{{min-width:44px;padding:6px}}
+        </style><main class=prefs><nav><a href="{self.path}">← 返回账号列表</a>{BRAND}</nav>
+        <article>{content}</article></main></html>""", headers={
+        "Cache-Control":"no-store","Referrer-Policy":"same-origin",
+        "Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"})
+
+    def sort_page(self):
+        profiles = self.ordered()
+        items = []
+        for i, p in enumerate(profiles):
+            name = self.note(p.uid) or p.label or "新账号"
+            items.append(f"""<form method=post class=rank id="slot-{p.slot}">
+            <input type=hidden name=account_action value=move><input type=hidden name=slot value="{p.slot}">
+            <div><b>{i+1}. {escape(name)}</b><small>{'ID ' + str(p.uid) if p.uid else '待登录'}</small></div>
+            <button name=move value=top {'disabled' if not i else ''}>置顶</button>
+            <button name=move value=up aria-label="上移" {'disabled' if not i else ''}>↑</button>
+            <button name=move value=down aria-label="下移" {'disabled' if i==len(profiles)-1 else ''}>↓</button></form>""")
+        return self.preferences(f"""<h1>账号排序</h1><small>点击后自动保存，列表与网格共用顺序。不会改变任务执行时间。</small>
+            {''.join(items)}<nav><a href="{self.path}">完成排序 →</a></nav>""")
+
+    def move(self, data):
+        slots = [p.slot for p in self.ordered()]
+        selected = next((slot for slot in slots if str(slot)==data.get("slot")), None)
+        if selected is None:
+            raise web.HTTPConflict(text="账号已变更，请刷新页面。")
+        i = slots.index(selected)
+        target = {"top":0, "up":max(0, i-1), "down":min(len(slots)-1,i+1)}.get(data.get("move"))
+        if target is None:
+            raise web.HTTPBadRequest()
+        slots.insert(target, slots.pop(i))
+        with self.db:
+            self.db.execute("DELETE FROM account_order")
+            self.db.executemany("INSERT INTO account_order(position,slot) VALUES(?,?)", enumerate(slots))
+        raise web.HTTPSeeOther(f"{self.path}?sort#slot-{selected}")
+
     def home(self, server=False):
         settings = '<a href="/password" style="display:inline-flex;align-items:center;min-height:44px;font-size:14px">修改后台密码</a>' if server else ""
         counts = {uid:(total, active) for uid,total,active in self.db.execute(
@@ -249,7 +300,7 @@ class Accounts:
         nonce = secrets.token_urlsafe(20)
         cards = []
         loading = False
-        for p in self.profiles.values():
+        for p in self.ordered():
             waiting = cooldown(self.db, p.uid)
             busy = p.panel is None and p.answer is None
             loading |= busy and not (p.recovering or waiting)
@@ -286,7 +337,9 @@ class Accounts:
         html = f"""<!doctype html><html lang=zh-CN><meta charset=utf-8>{refresh}
         <meta name=viewport content="width=device-width,initial-scale=1">
         <title>选择账号 · Telegram 群签到</title><style>{STYLE}</style><main class=home><div class=row style="justify-content:space-between;flex-wrap:wrap">{BRAND}{settings}</div><header><h1>选择账号 <span id=count>{len(cards)}</span></h1>
-        <form method=post><button name=account_action value=add>{button}</button></form></header>
+        <div class=actions style="font-size:14px"><a href="?alerts">失败提醒{' · 已开' if self.alerts.settings()[2] else ''}</a>
+        {'<a href="?sort">账号排序</a>' if len(cards)>1 else ''}
+        <form method=post><button name=account_action value=add>{button}</button></form></div></header>
         <p class=hint>切换账号不影响其他账号的签到任务。</p>
         {ACCOUNT_TOOLS}<section id=accounts>{''.join(cards) or empty}</section></main>
         <script nonce="{nonce}">{ACCOUNT_JS}</script></html>"""
@@ -309,6 +362,16 @@ class Accounts:
         else:
             action = None
         if request.path == self.path:
+            if action == "move":
+                self.move(await request.post())
+            if action == "alerts":
+                message = await self.alerts.configure(await request.post())
+                return self.preferences(self.alerts.form(message))
+            if request.method == "GET":
+                if "sort" in request.query:
+                    return self.sort_page()
+                if "alerts" in request.query:
+                    return self.preferences(self.alerts.form(""))
             if action == "add":
                 pending = next((p for p in self.profiles.values() if not p.uid), None)
                 if pending is None:
@@ -353,6 +416,9 @@ class Accounts:
             app.router.add_post(route, self.handle)
 
     async def close(self):
+        if self.monitor:
+            self.monitor.cancel()
+            await asyncio.gather(self.monitor, return_exceptions=True)
         for worker in self.workers.values():
             worker.cancel()
         await asyncio.gather(*self.workers.values(), return_exceptions=True)

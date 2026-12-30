@@ -517,3 +517,88 @@ class Tests(IsolatedAsyncioTestCase):
         self.assertEqual(db.execute("SELECT status FROM attempts ORDER BY task_id").fetchall(),
                          [("未确认：TimeoutError",),("已发送",)])
         db.close()
+
+    async def test_sort_and_alert_settings(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+        from portal import Accounts, Portal
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            hub = Accounts(root, root, tick, "/")
+            def profiles():
+                for slot in (1,2,3):
+                    p = Portal()
+                    p.slot, p.uid, p.label = slot, slot, "账号"+str(slot)
+                    p.path = f"/accounts/{slot}"
+                    hub.profiles[slot] = p
+            profiles()
+            app = web.Application()
+            hub.routes(app)
+            async with TestClient(TestServer(app)) as browser:
+                origin = {"Origin":str(browser.make_url("/").origin())}
+                self.assertIn("置顶",await (await browser.get("/?sort")).text())
+                for move in ["up","top","down"]:
+                    data = dict(account_action="move",slot="3",move=move)
+                    self.assertEqual((await browser.post("/",data=data)).status,403)
+                    response = await browser.post("/",headers=origin,data=data)
+                    self.assertEqual(response.status,200)
+                self.assertEqual([p.slot for p in hub.ordered()],[1,3,2])
+                token = "123456:" + "x"*35
+                data = dict(account_action="alerts",bot="save",token=token,chat="-123",enabled="yes")
+                response = await browser.post("/?alerts",headers=origin,data=data)
+                self.assertNotIn(token,await response.text())
+                self.assertNotIn(token,await (await browser.get("/?alerts")).text())
+                with patch("alerts.deliver",return_value=("",0)) as send:
+                    data.update(bot="test",token="")
+                    await browser.post("/?alerts",headers=origin,data=data)
+                    self.assertEqual(send.await_args.args[:2],(token,"-123"))
+            await hub.close()
+            hub = Accounts(root, root, tick, "/")
+            profiles()
+            self.assertEqual([p.slot for p in hub.ordered()],[1,3,2])
+            self.assertEqual(hub.alerts.settings(),(token,"-123",1))
+            await hub.close()
+
+    async def test_failure_notifications(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from datetime import timedelta
+        from portal import Accounts
+        with TemporaryDirectory() as folder, patch("alerts.deliver",return_value=("",0)) as send:
+            root = Path(folder)
+            hub = Accounts(root,root,tick,"/")
+            alerts, db = hub.alerts, hub.db
+            self.assertFalse(alerts.settings()[2])
+            await alerts.configure(dict(token="123456:"+"x"*35, chat="123",enabled="yes",bot="save"))
+            now = datetime.now(alerts.zone)
+            with db:
+                db.execute("UPDATE profiles SET uid=1,label='测试' WHERE slot=1")
+                for message in ("private text","ok","not run"):
+                    db.execute("INSERT INTO tasks(account,gid,message,due,enabled) VALUES(1,-2,?,'00:00',1)",(message,))
+            client = AsyncMock()
+            client.send_message.side_effect = [TimeoutError(),None]
+            with patch("checkin.asyncio.sleep",new_callable=AsyncMock):
+                for tid in (1,2):
+                    await tick(client,db,1,{-2:("group","private text")},now,time(0),task_id=tid)
+            send.return_value = ("network error",30)
+            self.assertGreaterEqual(await alerts.dispatch(),60)
+            send.return_value = ("",0)
+            await alerts.dispatch()
+            await alerts.dispatch()
+            self.assertEqual(send.await_count,2)
+            text = send.await_args.args[-1]
+            self.assertIn("TimeoutError",text)
+            self.assertIn("测试",text)
+            self.assertNotIn("private text",text)
+            later = now.replace(hour=12,minute=0,second=0)
+            db.execute("UPDATE bot_watch SET since=?", (int(later.timestamp())-301,))
+            alerts.overdue(later)
+            alerts.overdue(later+timedelta(minutes=1))
+            self.assertEqual(db.execute("SELECT tid FROM bot_events WHERE delivered=0").fetchall(),[(3,)])
+            await alerts.configure(dict(bot="clear"))
+            await alerts.dispatch()
+            self.assertEqual(send.await_count,2)
+            self.assertFalse(alerts.settings()[0])
+            await hub.close()
