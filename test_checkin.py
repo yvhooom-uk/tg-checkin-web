@@ -2,7 +2,7 @@ import asyncio
 import sqlite3
 from datetime import datetime, time
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from urllib.request import urlopen
 from checkin import login, tick
 
@@ -74,6 +74,7 @@ class Tests(IsolatedAsyncioTestCase):
             root = Path(folder)
             client = AsyncMock()
             factory.return_value = client
+            client.is_connected = Mock(return_value=True)
             client.is_user_authorized.side_effect = [False, True]
             client.qr_login.return_value.url = "tg://login?token=test"
             client.qr_login.return_value.wait.side_effect = errors.SessionPasswordNeededError(None)
@@ -295,6 +296,7 @@ class Tests(IsolatedAsyncioTestCase):
         db = sqlite3.connect(":memory:")
         install(db)
         client = AsyncMock()
+        client.is_connected = Mock(return_value=True)
         groups = {-2:SimpleNamespace(name="测试群",entity="group")}
         client.get_messages.return_value = SimpleNamespace(chat_id=-2)
         client.send_message.return_value = SimpleNamespace(reply_to_msg_id=42)
@@ -369,6 +371,7 @@ class Tests(IsolatedAsyncioTestCase):
             db.close()
             def setup(path,aid,key,**kwargs):
                 c = AsyncMock()
+                c.is_connected = Mock(return_value=True)
                 c.is_user_authorized.return_value = True
                 c.get_me.return_value = Entry(id=aid,first_name=f"昵称{aid}")
                 async def dialogs():
@@ -422,3 +425,95 @@ class Tests(IsolatedAsyncioTestCase):
                     await hub.close()
             self.assertEqual([c.args[1] for c in factory.call_args_list],[123,456,123,456])
             self.assertEqual(len(set(c.args[0] for c in factory.call_args_list)),2)
+
+    async def test_account_cooldown_isolated_and_persistent(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from telethon import errors
+        from portal import Accounts
+        from panel import cooldown
+
+        with TemporaryDirectory() as folder, patch("portal.TelegramClient") as factory:
+            root = Path(folder)
+            hub = Accounts(root, root, tick, "/")
+            with hub.db:
+                hub.db.execute("CREATE TABLE credentials(id INTEGER PRIMARY KEY, aid INTEGER, hash TEXT)")
+                hub.db.execute("UPDATE profiles SET uid=101 WHERE slot=1")
+                hub.db.execute("INSERT INTO profiles(slot,uid) VALUES(2,202)")
+                for slot, uid in [(1,101),(2,202)]:
+                    hub.db.execute("INSERT INTO credentials VALUES(?,?,?)",(slot,uid,"a"*32))
+                    hub.db.execute("""INSERT INTO tasks(account,gid,message,due,enabled)
+                                       VALUES(?,-2,?,'00:00',1)""",(uid,str(uid)))
+            clients = {}
+            for uid in [101,202]:
+                client = AsyncMock()
+                client.is_connected = Mock(return_value=True)
+                client.get_me.return_value = SimpleNamespace(id=uid)
+                async def dialogs():
+                    yield SimpleNamespace(id=-2,entity="group",is_group=True)
+                client.iter_dialogs = dialogs
+                clients[uid] = client
+            factory.side_effect = lambda path, aid, key, **kw: clients[aid]
+            clients[101].send_message.side_effect = [errors.FloodWaitError(None, capture=60), None]
+
+            async def launch_until(ready):
+                hub.start()
+                try:
+                    async with asyncio.timeout(3):
+                        while not ready():
+                            await asyncio.sleep(0.01)
+                finally:
+                    await hub.close()
+
+            await launch_until(lambda: cooldown(hub.db,101) and clients[202].send_message.await_count)
+            hub = Accounts(root, root, tick, "/")
+            self.assertGreater(cooldown(hub.db,101),0)
+            self.assertEqual(cooldown(hub.db,202),0)
+            self.assertEqual(hub.db.execute("SELECT account,status FROM attempts").fetchall(),[(202,"已发送")])
+            await launch_until(lambda: hub.profiles[2].panel)
+            self.assertEqual(clients[101].send_message.await_count,1)
+            hub = Accounts(root, root, tick, "/")
+            with hub.db:
+                hub.db.execute("UPDATE cooldowns SET retry_at=0")
+            await launch_until(lambda: clients[101].send_message.await_count==2 and hub.profiles[2].panel)
+            self.assertEqual(clients[202].send_message.await_count,1)
+            self.assertEqual(clients[101].send_message.await_args.args, ("group","101"))
+
+    async def test_reconnect_saved_profile(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from portal import Accounts, Portal
+        with TemporaryDirectory() as folder:
+            hub = Accounts(Path(folder),Path(folder),tick,"/")
+            profile = Portal()
+            profile.uid = 42
+            profile.run = AsyncMock(side_effect=[ConnectionError(), asyncio.CancelledError()])
+            try:
+                with patch("portal.asyncio.sleep",new_callable=AsyncMock) as wait:
+                    with self.assertRaises(asyncio.CancelledError):
+                        await hub.supervise(profile)
+                    wait.assert_awaited_once_with(15)
+                    self.assertEqual(profile.run.await_count,2)
+            finally:
+                await hub.close()
+
+    async def test_uncertain_send_does_not_repeat_or_block_next(self):
+        from panel import install, run_due
+        from types import SimpleNamespace
+        from datetime import timezone
+        db = sqlite3.connect(":memory:")
+        install(db)
+        with db:
+            for message in ["first","second"]:
+                db.execute("INSERT INTO tasks(account,gid,message,due,enabled) VALUES(1,-2,?,'00:00',1)",(message,))
+        client = AsyncMock()
+        client.is_connected = Mock(return_value=True)
+        client.send_message.side_effect = [TimeoutError(),None]
+        with patch("checkin.asyncio.sleep",new_callable=AsyncMock):
+            for _ in range(2):
+                await run_due(client,1,{-2:SimpleNamespace(entity="group")},timezone.utc,db,tick)
+        self.assertEqual(client.send_message.await_count,2)
+        self.assertEqual(db.execute("SELECT status FROM attempts ORDER BY task_id").fetchall(),
+                         [("未确认：TimeoutError",),("已发送",)])
+        db.close()

@@ -75,15 +75,27 @@ async def tick(client, db, account, jobs, now, due, task_id=0):
                        (*key, now.strftime("%H:%M:%S"), msg, reply, due.strftime("%H:%M"),task_id))
         try:
             if reply:
-                original = await client.get_messages(entity, ids=reply)
+                original = await asyncio.wait_for(client.get_messages(entity, ids=reply), 60)
                 if not original or original.chat_id != gid:
                     raise ValueError("找不到指定群消息")
-            sent = await client.send_message(entity, msg, parse_mode=None, link_preview=False, reply_to=reply)
+            sent = await asyncio.wait_for(client.send_message(
+                entity, msg, parse_mode=None, link_preview=False, reply_to=reply), 90)
             result = "已发送"
             if reply and getattr(sent, "reply_to_msg_id", None) != reply:
                 result = "消息已发出，未确认引用目标，请检查群内消息"
         except errors.FloodWaitError as exc:
-            print(f"触发限流，停止运行，至少等待 {exc.seconds} 秒。", flush=True)
+            if task_id > 0:
+                # Telegram explicitly rejected this request. Only release this slot
+                # together with a durable cooldown. Uncertain sends stay recorded.
+                from panel import defer_account
+                with db:
+                    defer_account(db, account, exc.seconds)
+                    for table in ("attempts", "attempt_info"):
+                        db.execute(f"DELETE FROM {table} WHERE account=? AND gid=? AND day=? AND task_id=?",
+                                   (*key, task_id))
+                print(f"任务 #{task_id} 触发限流，至少等待 {exc.seconds} 秒。", flush=True)
+            else:
+                print(f"触发限流，停止运行，至少等待 {exc.seconds} 秒。", flush=True)
             raise
         except Exception as exc:
             result = "未确认：" + type(exc).__name__

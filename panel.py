@@ -1,5 +1,6 @@
 from theme import BRAND, STYLE, CLOCK_STYLE, CLOCK_JS, clock_dialog
 import secrets
+import time as clock_time
 import re
 from telethon import errors
 import asyncio
@@ -18,6 +19,8 @@ def install(db):
             columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
             return bool(columns) and "task_id" not in columns
 
+        db.execute("""CREATE TABLE IF NOT EXISTS cooldowns(
+            account INTEGER PRIMARY KEY, retry_at INTEGER NOT NULL)""")
         old_tasks = legacy("tasks")
         if old_tasks:
             db.execute("ALTER TABLE tasks RENAME TO old_tasks")
@@ -45,6 +48,18 @@ def install(db):
                     SELECT h.*,COALESCE(t.task_id,0) FROM old_{table} h
                     LEFT JOIN tasks t ON h.account=t.account AND h.gid=t.gid""")
                 db.execute(f"DROP TABLE old_{table}")
+
+
+def defer_account(db, account, seconds):
+    deadline = int(clock_time.time()) + max(15, seconds) + 1
+    db.execute("""INSERT INTO cooldowns VALUES(?,?)
+                  ON CONFLICT(account) DO UPDATE SET retry_at=max(retry_at,excluded.retry_at)""",
+               (account, deadline))
+
+
+def cooldown(db, account):
+    row = db.execute("SELECT retry_at FROM cooldowns WHERE account=?", (account,)).fetchone()
+    return max(0, row[0] - int(clock_time.time())) if row else 0
 
 
 def select_daily_attempt(db, key, config):
@@ -340,6 +355,8 @@ def handler_for(db, account, groups, zone, default, path, client=None):
             status = "已暂停，启用后开始调度"
             if active:
                 status = f"今天 {clock} 等待发送" if clock > now.strftime("%H:%M") else "已到时间，等待下一轮检查"
+            if active and gid not in groups:
+                status = "当前账号找不到此群，请确认仍在群内并刷新群列表"
             again = ""
             if tid in states:
                 previous, record, at, old_body, old_reply, old_due = states[tid]
@@ -425,11 +442,15 @@ async def run_due(client, account, groups, zone, db, tick):
                          (account,tid)).fetchone()
         if row and row[0] in groups:
             gid, msg, reply, clock = row
+            if not client.is_connected():
+                raise ConnectionError("Telegram disconnected")
             await tick(client, db, account, {gid:(groups[gid].entity,msg,reply)},
                        datetime.now(zone), time.fromisoformat(clock), task_id=tid)
 
 
 async def schedule(client, account, groups, zone, db, tick):
     while True:
+        if not client.is_connected():
+            raise ConnectionError("Telegram disconnected")
         await run_due(client, account, groups, zone, db, tick)
         await asyncio.sleep(15)

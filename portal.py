@@ -17,7 +17,9 @@ from zoneinfo import ZoneInfo
 import qrcode
 from aiohttp import web
 from telethon import TelegramClient, errors
-from panel import handler_for, install, schedule
+from panel import cooldown, defer_account, handler_for, install, schedule
+
+TRANSIENT = (OSError, errors.ServerError, errors.TimedOutError)
 
 
 class Portal:
@@ -25,6 +27,8 @@ class Portal:
         self.path = "/" + secrets.token_urlsafe(24)
         self.slot, self.uid, self.manager = 1, None, None
         self.panel = None
+        self.recovering = False
+        self.retry_delay = 15
         self.answer = None
         self.page("正在初始化…")
 
@@ -114,12 +118,14 @@ class Portal:
             filename = "telegram" if self.slot == 1 else f"telegram_{self.slot}"
             client = TelegramClient(str(directory / filename), aid, key, flood_sleep_threshold=0)
             try:
-                await client.connect()
-                scanned = not await client.is_user_authorized()
+                await asyncio.wait_for(client.connect(), 60)
+                # For saved accounts distinguish a network error from a revoked login.
+                me = await asyncio.wait_for(client.get_me(), 60) if self.uid else None
+                scanned = me is None if self.uid else not await client.is_user_authorized()
                 if scanned:
                     await self.scan(client)
                 self.page("<h1>登录成功，正在读取群组…</h1>")
-                me = await client.get_me()
+                me = me or await asyncio.wait_for(client.get_me(), 60)
                 account = me.id
                 if self.manager and not self.manager.register(self, me, aid, key):
                     if scanned:
@@ -128,11 +134,12 @@ class Portal:
                         await client.disconnect()
                     await self.prompt("<h1>账号已添加或与原账号不符</h1><p>请切换到已有账号，或用正确的账号重新扫码。</p><button>重新尝试</button>")
                     continue
-                groups = {d.id:d async for d in client.iter_dialogs() if d.is_group}
+                async with asyncio.timeout(180):
+                    groups = {d.id:d async for d in client.iter_dialogs() if d.is_group}
                 break
             except Exception as exc:
                 await client.disconnect()
-                if isinstance(exc, errors.FloodWaitError):
+                if isinstance(exc, errors.FloodWaitError) or (self.uid and isinstance(exc, TRANSIENT)):
                     raise
                 choice = await self.prompt(f"""<h1>连接失败</h1><p>{type(exc).__name__} · 请检查网络和应用信息。</p>
                 <button name=action value=retry>重试</button><button name=action value=reset>重新填写</button>""")
@@ -152,6 +159,8 @@ class Portal:
             zone = ZoneInfo(cfg.get("timezone","Asia/Shanghai"))
             default = time.fromisoformat(cfg.get("time","09:00"))
             self.panel = handler_for(db, account, groups, zone, default, self.path, client)
+            self.retry_delay = 15
+            print(f"账号槽位 {self.slot} 调度已启动，已读取 {len(groups)} 个群", flush=True)
             await schedule(client, account, groups, zone, db, tick)
         finally:
             self.panel = None
@@ -189,10 +198,31 @@ class Accounts:
 
     async def supervise(self, portal):
         while True:
+            remaining = cooldown(self.db, portal.uid)
+            if remaining:
+                portal.page("<h1>Telegram 限流</h1><p>等待 Telegram 解除限流后自动恢复，无需手动重连。</p>")
+                print(f"账号槽位 {portal.slot} 限流，{remaining} 秒后自动恢复", flush=True)
+                await asyncio.sleep(remaining)
+                continue
+            portal.recovering = False
             try:
+                portal.page("<h1>正在连接 Telegram…</h1>")
                 await portal.run(self.root, self.directory, self.tick)
             except Exception as exc:
+                if portal.uid and isinstance(exc, errors.FloodWaitError):
+                    with self.db:
+                        defer_account(self.db, portal.uid, exc.seconds)
+                    continue
+                if portal.uid and isinstance(exc, TRANSIENT):
+                    delay = portal.retry_delay
+                    portal.recovering = True
+                    portal.page(f"<h1>连接暂时中断</h1><p>正在自动重连，本次重试间隔 {delay} 秒。</p>")
+                    print(f"账号槽位 {portal.slot} {type(exc).__name__}，{delay} 秒后自动重连", flush=True)
+                    await asyncio.sleep(delay)
+                    portal.retry_delay = min(300, delay * 2)
+                    continue
                 reason = f"限流，请等待 {exc.seconds} 秒" if isinstance(exc, errors.FloodWaitError) else type(exc).__name__
+                print(f"账号槽位 {portal.slot} 已暂停：{reason}", flush=True)
                 await portal.prompt(f"<h1>此账号已暂停</h1><p>{reason}</p><button>重新连接</button>")
 
     def register(self, portal, me, aid, key):
@@ -220,14 +250,19 @@ class Accounts:
         cards = []
         loading = False
         for p in self.profiles.values():
+            waiting = cooldown(self.db, p.uid)
             busy = p.panel is None and p.answer is None
-            loading |= busy
+            loading |= busy and not (p.recovering or waiting)
             if not p.uid and p.answer and p.slot == 1 and len(self.profiles) == 1:
                 continue
             total, active = counts.get(p.uid, (0,0))
             note = self.note(p.uid)
             label = note or p.label or "新账号"
             status = "运行中" if p.panel else ("连接中" if busy else "待登录或重连")
+            if waiting:
+                status = "限流等待中"
+            elif p.recovering:
+                status = "自动重连中"
             info = f"ID {p.uid}" if p.uid else "继续完成登录"
             editor = ""
             if p.uid:
