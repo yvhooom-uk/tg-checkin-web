@@ -1,4 +1,4 @@
-from theme import ACCOUNT_JS, ACCOUNT_TOOLS, BRAND, STYLE
+from theme import account_button, PASSWORD_BUTTON, PUSH_BUTTON, SORT_BUTTON, ACCOUNT_JS, ACCOUNT_TOOLS, BRAND, STYLE
 from html import escape
 import os
 import tempfile
@@ -162,8 +162,12 @@ class Portal:
             self.panel = handler_for(db, account, groups, zone, default, self.path, client)
             self.retry_delay = 15
             print(f"账号槽位 {self.slot} 调度已启动，已读取 {len(groups)} 个群", flush=True)
+            if self.manager:
+                tick = self.manager.alerts.wrap_tick(tick)
             await schedule(client, account, groups, zone, db, tick)
         finally:
+            if self.manager:
+                self.manager.alerts.stop_receipts(client)
             self.panel = None
             db.close()
             await client.disconnect()
@@ -294,7 +298,7 @@ class Accounts:
         raise web.HTTPSeeOther(f"{self.path}?sort#slot-{selected}")
 
     def home(self, server=False):
-        settings = '<a href="/password" style="display:inline-flex;align-items:center;min-height:44px;font-size:14px">修改后台密码</a>' if server else ""
+        settings = PASSWORD_BUTTON if server else ""
         counts = {uid:(total, active) for uid,total,active in self.db.execute(
             "SELECT account,COUNT(*),SUM(enabled) FROM tasks GROUP BY account")}
         nonce = secrets.token_urlsafe(20)
@@ -337,8 +341,8 @@ class Accounts:
         html = f"""<!doctype html><html lang=zh-CN><meta charset=utf-8>{refresh}
         <meta name=viewport content="width=device-width,initial-scale=1">
         <title>选择账号 · Telegram 群签到</title><style>{STYLE}</style><main class=home><div class=row style="justify-content:space-between;flex-wrap:wrap">{BRAND}{settings}</div><header><h1>选择账号 <span id=count>{len(cards)}</span></h1>
-        <div class=actions style="font-size:14px"><a href="?alerts">失败提醒{' · 已开' if self.alerts.settings()[2] else ''}</a>
-        {'<a href="?sort">账号排序</a>' if len(cards)>1 else ''}
+        <div class=actions>{PUSH_BUTTON}
+        {SORT_BUTTON if len(cards)>1 else ''}
         <form method=post><button name=account_action value=add>{button}</button></form></div></header>
         <p class=hint>切换账号不影响其他账号的签到任务。</p>
         {ACCOUNT_TOOLS}<section id=accounts>{''.join(cards) or empty}</section></main>
@@ -352,7 +356,7 @@ class Accounts:
         if not selected.uid and selected.slot != 1:
             cancel = '<form method=post><button name=account_action value=cancel>取消添加</button></form>'
         return f"""<nav>
-            <a href="{self.path}">← 切换账号</a><b>{escape(self.note(selected.uid) or selected.label or '')}</b>{cancel}</nav>"""
+            {account_button(self.path, "切换账号", "M20 12H4m7-7-7 7 7 7")}<b>{escape(self.note(selected.uid) or selected.label or '')}</b>{cancel}</nav>"""
 
     async def handle(self, request):
         if request.method == "POST":
@@ -416,6 +420,7 @@ class Accounts:
             app.router.add_post(route, self.handle)
 
     async def close(self):
+        self.alerts.stop_receipts()
         if self.monitor:
             self.monitor.cancel()
             await asyncio.gather(self.monitor, return_exceptions=True)

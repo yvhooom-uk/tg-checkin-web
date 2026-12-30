@@ -4,6 +4,18 @@ BRAND = """<div class="brand"><svg aria-hidden="true" viewBox="0 0 36 36" fill="
 <path d="M4 16 31 5l-8 26-7-10-12-5Z" fill="#b6ffff" stroke="#c6ffff" stroke-linejoin="round" stroke-width="2"/>
 <path d="M16 21 31 5 11 19l1 8 4-6Z" fill="#2287c6"/></svg>Telegram <em>/</em> 群签到</div>"""
 
+def account_button(url, label, icon):
+    return f"""<a class="account-button" href="{url}"><svg aria-hidden="true" viewBox="0 0 24 24">
+    <path d="{icon}"/></svg>{label}</a>"""
+
+
+PASSWORD_BUTTON = account_button("/password", "修改后台密码",
+    "M7 10V7a5 5 0 0 1 10 0v3 M6 10h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Z M12 14v3")
+PUSH_BUTTON = account_button("?alerts", "通知设置",
+    "M5 10a7 7 0 0 1 14 0c0 5 2 5 2 7H3c0-2 2-2 2-7Z M10 20a2.5 2.5 0 0 0 4 0")
+SORT_BUTTON = account_button("?sort", "账号排序", "M7 20V4L3 8 M7 4l4 4 M17 4v16l4-4 M17 20l-4-4")
+
+
 STYLE = """
 :root{color-scheme:dark;--hi:#78ecff;--muted:#aabad4;--edge:#b5dfff29;--bg:#070d1f;--accent:#63edcd}
 *{box-sizing:border-box}
@@ -37,7 +49,7 @@ input,textarea{display:block;width:100%;background:#050e22a3;margin:7px 0 16px;c
 input::placeholder,textarea::placeholder{color:#8499b6;font-size:14px}
 button,summary,a{touch-action:manipulation;transition:background-color .15s,border-color .15s,filter .15s}
 button{background:#93baff14;cursor:pointer;color:#deecff;font-weight:550}
-button:disabled{opacity:.6;cursor:wait}
+button:disabled{opacity:.5;cursor:not-allowed}
 button.primary,.login button,button[value=save],button[value=on],button[value=add],button[value=note]{
  background:linear-gradient(115deg,#62e9fa,#76b9ff);color:#071a34;border-color:#abfaff66;
  font-weight:700;box-shadow:0 5px 20px #42bfed1a}
@@ -100,7 +112,7 @@ button:active,summary:active{filter:brightness(.82)}
  .grid .card form{padding:8px}
 }
 @media(max-width:360px){#query::placeholder{font-size:12px}.card footer{font-size:12px}}
-.dashboard header{margin:0 0 20px}.dashboard header small{margin-right:auto}.dashboard header a{padding:10px 0}
+.dashboard header{margin:0 0 20px}.dashboard header small{margin-right:auto}
 .dashboard main{display:grid;grid-template-columns:minmax(340px,39%) 1fr;gap:24px}
 section{min-width:0}.tools,.actions{flex-wrap:wrap;gap:10px}.tools input{flex:1 1 270px;min-width:0;margin:0}
 .categories{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:14px;align-items:start}
@@ -118,13 +130,55 @@ details[open]>summary:after{transform:translateY(2px) rotate(225deg)}
 .task{margin-bottom:16px}.task .row{justify-content:space-between}.task b{font-size:18px}
 .task strong,#timeDisplay{font:600 24px ui-monospace,monospace;letter-spacing:1px;color:var(--hi)}
 .task .state{display:flex;align-items:center;gap:10px;margin:12px 0}.state span{flex-shrink:0}
-.task .actions{padding-top:12px;border-top:1px solid var(--edge)}.actions a{padding:0 4px}
+.task .actions{padding-top:12px;border-top:1px solid var(--edge)}
 .task .actions a:nth-of-type(2){margin-right:auto}
 .editor .actions{margin:18px 0 12px}.editor button[value=save]{flex:1}
 @media(max-width:820px){.dashboard main{display:block}.categories{grid-template-columns:1fr}.tools button{flex:auto}
  body{padding:18px 14px 52px}.home{margin-top:12px}article,.editor,.login{padding:17px}
  .task .actions{gap:8px}.task .actions button{padding:9px 11px}.dashboard header{gap:8px}
  .dashboard header small{order:3;width:100%}.task strong{font-size:22px}}
+.login p a{text-decoration:underline;text-underline-offset:4px}
+:is(a.account-button,nav a,.dashboard header a,.actions a,.login>a,.task summary,.card summary,.card footer b){display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:44px;
+ padding:8px 13px;border:1px solid #76dcff70;border-radius:12px;background:#4bc4ff15;
+ box-shadow:inset 0 1px #fff1;color:#a0efff;font-size:14px;font-weight:600;white-space:nowrap}
+.account-button svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+@media(hover:hover){:is(a.account-button,nav a,.dashboard header a,.actions a,.login>a,.task summary,.card summary,.card a):hover{background:#4bc4ff29;border-color:var(--hi)}}
+a:active{filter:brightness(.8)}
+.task summary{margin-top:10px}
+.task summary:after,.card summary:after{margin-left:2px}
+.login>a{width:100%}
+.card footer b,.card details summary{font-size:13px;padding:6px 9px;gap:5px}
+.card a{padding-right:124px}
+.card summary{right:12px}
+.grid .card summary{margin:6px 10px 10px;width:calc(100% - 20px)}
+#accounts.grid footer{padding:4px 0 0;border:0;flex-wrap:wrap}
+#accounts.grid footer b{width:100%}
+@media(max-width:720px){
+ .card a{padding:10px 10px 9px}
+ .card footer{padding-right:102px;margin-top:8px}
+ .card footer b,.card details summary{padding:5px 7px;font-size:12px}
+ .card summary{top:63px;right:10px}
+ .task .actions{display:grid;grid-template-columns:1fr 1.45fr 1fr 1fr;gap:6px}
+ .task .actions a:nth-of-type(2){margin:0}
+ .task .actions :is(a,button){margin:0;font-size:14px;min-height:44px;padding:6px 1px}
+ .prefs nav .brand{font-size:13px;gap:5px}
+ .prefs nav .brand svg{height:29px;width:29px}
+}
+@media(max-width:370px){
+ .task .actions{grid-template-columns:1fr 1fr}
+ .card:not(.grid .card) footer{display:grid;grid-template-columns:1fr 1fr;padding-right:0}
+ .card:not(.grid .card) footer small{grid-column:1/-1}
+ .card:not(.grid .card) summary{top:84px;width:calc(50% - 12px)}
+ .dashboard header .brand{gap:5px;font-size:13px}
+}
+@media(max-width:620px){
+ .home .actions{width:100%;display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:7px}
+ .home .actions button{width:100%;padding:8px 2px;white-space:nowrap}
+ .home .account-button{padding:8px 6px;gap:4px}
+ .home>.row{gap:6px}.home .brand{gap:6px;font-size:14px}
+ .home header{margin-bottom:10px}
+}
+@media(max-width:360px){.home .account-button svg{display:none}.home .brand svg{width:28px;height:28px}}
 @media(prefers-reduced-motion:reduce){*{transition:none}}
 """
 
@@ -136,8 +190,8 @@ dialog{width:min(390px,94vw);color:inherit;background:linear-gradient(145deg,#1a
 dialog::backdrop{background:#0308179e;-webkit-backdrop-filter:blur(7px);backdrop-filter:blur(7px)}
 dialog h2{margin:0}dialog .dial{display:grid;grid-template-columns:1fr 24px 1fr;align-items:center;text-align:center;
  margin:20px auto 14px;max-width:274px}
-.dial button,.dial input{width:100%;min-width:0}.dial button{color:#98eafc;background:transparent;border-color:transparent;
- display:grid;place-items:center;padding:0}
+.dial button,.dial input{width:100%;min-width:0}.dial button{color:#98eafc;background:#4bc4ff12;border-color:#76dcff59;
+ display:grid;place-items:center;padding:0;margin:4px 0}
 .dial button:after{content:"";width:12px;height:12px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg)}
 .dial button:first-child:after{transform:rotate(225deg)}
 .dial button:is(:hover,:active){background:#93cfff14}

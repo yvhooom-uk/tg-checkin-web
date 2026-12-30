@@ -602,3 +602,126 @@ class Tests(IsolatedAsyncioTestCase):
             self.assertEqual(send.await_count,2)
             self.assertFalse(alerts.settings()[0])
             await hub.close()
+
+    async def test_receipt_routing(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace as Obj
+        from portal import Accounts
+        with TemporaryDirectory() as folder, patch("alerts.deliver",return_value=("",0)) as send:
+            hub = Accounts(Path(folder),Path(folder),tick,"/")
+            a, db = hub.alerts, hub.db
+            data = dict(token="123456:"+"x"*35,chat="123",bot="save",receipts="yes")
+            await a.configure(data)
+            self.assertFalse(a.settings()[2])
+            self.assertTrue(a.receipts_enabled())
+            self.assertIn("签到回执已开启",await a.configure(data))
+            now = datetime.now(a.zone)
+            def event(reply=42, gid=-2, bot=True, body="签到成功，获得 8 积分"):
+                return Obj(chat_id=gid,chat=Obj(title="测试群"),message=Obj(
+                    reply_to_msg_id=reply,reply_to=None,raw_text=body,
+                    sender=Obj(bot=bot,username="testbot")))
+            c1,c2 = Mock(),Mock()
+            c1.send_message = AsyncMock(return_value=Obj(id=42))
+            c2.send_message = AsyncMock(return_value=Obj(id=42))
+            with patch("checkin.asyncio.sleep",new_callable=AsyncMock):
+                for uid, client in enumerate([c1,c2],1):
+                    await a.wrap_tick(tick)(client,db,uid,{-2:("group","private command")},now,time(0),task_id=uid)
+            receive = c2.add_event_handler.call_args.args[0]
+            for other in [event(gid=-4),event(reply=41),event(bot=False),event(body="")]:
+                await receive(other)
+            await a.dispatch()
+            send.assert_not_awaited()
+            await receive(event())
+            await receive(event())
+            self.assertEqual(db.execute("SELECT account,tid FROM bot_events").fetchall(),[(2,2)])
+            await a.dispatch()
+            await a.dispatch()
+            send.assert_awaited_once()
+            text = send.await_args.args[-1]
+            for value in ("签到回执","测试群","获得 8 积分","#2"):
+                self.assertIn(value,text)
+            self.assertNotIn("private command",text)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM bot_events").fetchone()[0],0)
+            await a.configure(dict(data,receipts="",enabled="yes"))
+            self.assertFalse(a.listeners)
+            c1.remove_event_handler.assert_called_once()
+            await hub.close()
+
+    async def test_receipt_before_send_returns_and_send_error(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace as Obj
+        from portal import Accounts
+        with TemporaryDirectory() as folder:
+            hub = Accounts(Path(folder),Path(folder),tick,"/")
+            a = hub.alerts
+            await a.configure(dict(token="123456:"+"x"*35,chat="123",bot="save",receipts="yes"))
+            client = Mock()
+            future = asyncio.get_running_loop().create_future()
+            async def fast_bot(*args):
+                message = Obj(raw_text="积分 +5",reply_to_msg_id=35,reply_to=None,
+                              sender=Obj(bot=True,username="rewardbot"))
+                fn = client.add_event_handler.call_args.args[0]
+                future.set_result(asyncio.create_task(fn(Obj(chat_id=-1,chat=None,message=message))))
+                await asyncio.sleep(0)
+                return Obj(id=35)
+            client.send_message = fast_bot
+            args = (client,1,-1,5,datetime.now(a.zone),time(9),"group","签到")
+            await a.send_checkin(*args)
+            await future.result()
+            self.assertFalse(a.listeners)
+            self.assertIn("积分 +5",hub.db.execute("SELECT reason FROM bot_events").fetchone()[0])
+            client.send_message = AsyncMock(side_effect=TimeoutError())
+            with self.assertRaises(TimeoutError):
+                await a.send_checkin(*args)
+            self.assertFalse(a.listeners)
+            await hub.close()
+
+    async def test_custom_bot_hook_survives_receipt_adapter(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from portal import Accounts
+        with TemporaryDirectory() as folder:
+            hub = Accounts(Path(folder),Path(folder),tick,"/")
+            client = Mock()
+            client.send_message = AsyncMock(return_value=SimpleNamespace(id=42))
+            async def custom(client_arg,db,account,jobs,now,due,task_id=0):
+                await client_arg.send_message("local-bot", "notify")
+                return await tick(client_arg,db,account,jobs,now,due,task_id=task_id)
+            try:
+                run = hub.alerts.wrap_tick(custom)
+                for tid in (1,2):
+                    if tid==2:
+                        await hub.alerts.configure(dict(token="123456:"+"x"*35,chat="123",bot="save",receipts="yes"))
+                    with patch("checkin.asyncio.sleep",new_callable=AsyncMock):
+                        await run(client,hub.db,1,{-2:("group","签到")},datetime.now(),time(0),task_id=tid)
+                    self.assertEqual(client.add_event_handler.call_count,tid-1)
+                self.assertEqual([c.args[0] for c in client.send_message.await_args_list],["local-bot","group"]*2)
+            finally:
+                await hub.close()
+
+    async def test_notification_upgrade_keeps_old_settings(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from portal import Accounts
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            token = "123456:" + "x"*35
+            db = sqlite3.connect(root / "history.db")
+            with db:
+                db.execute("""CREATE TABLE bot_settings(id INTEGER PRIMARY KEY,
+                    token TEXT NOT NULL, chat TEXT NOT NULL, enabled INTEGER NOT NULL)""")
+                db.execute("INSERT INTO bot_settings VALUES(1,?,?,1)", (token, "-123"))
+            db.close()
+            for previous in (False, True):
+                hub = Accounts(root, root, tick, "/")
+                try:
+                    alerts = hub.alerts
+                    self.assertEqual(alerts.settings(), (token, "-123", 1))
+                    self.assertEqual(alerts.receipts_enabled(), previous)
+                    self.assertNotIn(token, alerts.form(""))
+                    await alerts.configure(dict(bot="save",chat="-123",enabled="yes",receipts="yes"))
+                finally:
+                    await hub.close()

@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 from aiohttp import ClientSession, ClientTimeout, web
 
+from telethon import events
 from panel import cooldown
 
 
@@ -30,6 +31,7 @@ async def deliver(token, chat, text):
 class Alerts:
     def __init__(self, db, root):
         self.db = db
+        self.listeners = {}
         self.problem = ""
         config = root / "config.toml"
         cfg = tomllib.loads(config.read_text("utf8")) if config.exists() else {}
@@ -37,6 +39,8 @@ class Alerts:
         with db:
             db.execute("""CREATE TABLE IF NOT EXISTS bot_settings(
                 id INTEGER PRIMARY KEY, token TEXT NOT NULL, chat TEXT NOT NULL, enabled INTEGER NOT NULL)""")
+            if "receipts" not in {r[1] for r in db.execute("PRAGMA table_info(bot_settings)")}:
+                db.execute("ALTER TABLE bot_settings ADD COLUMN receipts INTEGER NOT NULL DEFAULT 0")
             db.execute("""CREATE TABLE IF NOT EXISTS bot_events(
                 event TEXT PRIMARY KEY, account INTEGER, tid INTEGER, day TEXT, due TEXT,
                 reason TEXT, delivered INTEGER DEFAULT 0)""")
@@ -59,10 +63,86 @@ class Alerts:
     def settings(self):
         return self.db.execute("SELECT token,chat,enabled FROM bot_settings WHERE id=1").fetchone() or ("","",0)
 
+    def receipts_enabled(self):
+        row = self.db.execute("SELECT receipts FROM bot_settings WHERE id=1").fetchone()
+        return bool(row and row[0])
+
+    def stop_receipts(self, client=None):
+        for remove, owner in list(self.listeners.items()):
+            if client is None or client is owner:
+                remove()
+
+    def wrap_tick(self, tick):
+        """Keep the original scheduler callback contract, including local Bot hooks."""
+        async def run(client, db, account, jobs, now, due, task_id=0):
+            if len(jobs) == 1 and now.time() >= due and self.receipts_enabled():
+                gid, (entity, text, *_) = next(iter(jobs.items()))
+                client = ReceiptClient(client, self, account, gid, task_id, now, due, entity, text)
+            return await tick(client, db, account, jobs, now, due, task_id=task_id)
+        return run
+
+    async def send_checkin(self, client, account, gid, tid, now, due, entity, msg, **kwargs):
+        """Listen before sending: a very fast bot may reply before send_message returns."""
+        if not self.receipts_enabled():
+            return await client.send_message(entity, msg, **kwargs)
+        loop = asyncio.get_running_loop()
+        target = loop.create_future()
+        timer = None
+
+        def remove():
+            if self.listeners.pop(remove, None) is None:
+                return
+            if timer:
+                timer.cancel()
+            if not target.done():
+                target.set_result(None)
+            client.remove_event_handler(receive)
+
+        async def receive(event):
+            m = event.message
+            if (event.chat_id != gid or not m.reply_to_msg_id or not m.raw_text
+                    or getattr(m, "noforwards", False)
+                    or getattr(event.chat, "noforwards", False)
+                    or getattr(m.reply_to, "reply_to_peer_id", None)):
+                return
+            if await asyncio.shield(target) != m.reply_to_msg_id or remove not in self.listeners:
+                return
+            try:
+                sender = m.sender or await asyncio.wait_for(m.get_sender(), 5)
+                if not getattr(sender, "bot", False) or remove not in self.listeners:
+                    return
+                body = m.raw_text.strip()
+                if not body:
+                    return
+                title = (getattr(event.chat, "title", None) or "群聊")[:80]
+                name = (getattr(sender, "username", None) or sender.first_name or "Bot")[:64]
+                excerpt = body[:1500] + ("…" if len(body)>1500 else "")
+                key = f"receipt:{account}:{gid}:{m.reply_to_msg_id}"
+                with self.db:
+                    self.db.execute("""INSERT OR IGNORE INTO bot_events(event,account,tid,day,due,reason)
+                        VALUES(?,?,?,?,?,?)""", (key,account,tid,now.date().isoformat(),due.strftime("%H:%M"),
+                            f"群组：{title}\n机器人：{name}\n\n{excerpt}"))
+                remove()
+            except Exception as exc:
+                print("读取签到回执失败", type(exc).__name__, flush=True)
+
+        client.add_event_handler(receive, events.NewMessage(incoming=True))
+        self.listeners[remove] = client
+        try:
+            sent = await client.send_message(entity, msg, **kwargs)
+            if not target.done() and getattr(sent, "id", None):
+                target.set_result(sent.id)
+                timer = loop.call_later(90, remove)
+            return sent
+        finally:
+            if timer is None:
+                remove()
+
     async def configure(self, data):
         token, chat, enabled = self.settings()
         action = data.get("bot")
         if action == "clear":
+            self.stop_receipts()
             with self.db:
                 self.db.execute("DELETE FROM bot_settings")
                 self.db.execute("DELETE FROM bot_events")
@@ -81,18 +161,26 @@ class Alerts:
             error, _ = await deliver(token, chat, "群签到 · 测试提醒\n机器人连接正常。")
             return error or "测试消息已发送。测试不会保存配置，如有更改请重新填写并保存。"
         on = int(data.get("enabled") == "yes")
+        receipts = int(data.get("receipts") == "yes")
+        changed = (token, chat) != self.settings()[:2]
+        if changed or not receipts:
+            self.stop_receipts()
         with self.db:
-            if (token, chat) != self.settings()[:2] or not on:
-                self.db.execute("DELETE FROM bot_events WHERE delivered=0")
+            if changed or not on:
+                self.db.execute("DELETE FROM bot_events WHERE delivered=0 AND event NOT LIKE 'receipt:%'")
                 self.db.execute("DELETE FROM bot_watch")
-            self.db.execute("INSERT OR REPLACE INTO bot_settings VALUES(1,?,?,?)", (token,chat,on))
+            if changed or not receipts:
+                self.db.execute("DELETE FROM bot_events WHERE event LIKE 'receipt:%'")
+            self.db.execute("""INSERT OR REPLACE INTO bot_settings(id,token,chat,enabled,receipts)
+                VALUES(1,?,?,?,?)""", (token,chat,on,receipts))
         self.problem = ""
-        return "失败提醒已开启。" if on else "配置已保存，提醒已关闭。"
+        return "配置已保存。" + ("失败提醒已开启。" if on else "") + ("签到回执已开启。" if receipts else "")
 
     def form(self, message):
         token, chat, enabled = self.settings()
-        return f"""<h1>Telegram 失败提醒</h1>
-        <p>全部账号共用 · {'已开启' if enabled else '已关闭'}</p>
+        receipts = self.receipts_enabled()
+        return f"""<h1>通知设置</h1>
+        <p>失败提醒{'已开' if enabled else '已关'} · 签到回执{'已开' if receipts else '已关'}</p>
         <p role=status>{escape(message or self.problem)}</p>
         <small>在 Telegram 找 @BotFather，发送 /newbot 创建机器人。先向自己的机器人发 /start，再填接收消息的 Chat ID。</small>
         <form method=post><input type=hidden name=account_action value=alerts>
@@ -103,6 +191,9 @@ class Alerts:
         <label class=row style="margin:16px 0"><input type=checkbox name=enabled value=yes
           style="width:20px;height:20px;min-height:0;margin:0" {'checked' if enabled or not token else ''}>开启失败和超时提醒</label>
         <small>发送异常或到点 5 分钟仍未执行时通知。包含账号备注或昵称、任务编号、时间和原因，不含签到正文。</small>
+        <label class=row style="margin:16px 0"><input type=checkbox name=receipts value=yes
+          style="width:20px;height:20px;min-height:0;margin:0" {'checked' if receipts else ''}>推送群机器人的签到回执</label>
+        <small>所有账号共用。推送签到后 90 秒内群机器人直接回复的首条文字，包含群名和奖励信息。仅使用可信接收者。</small>
         <button class=primary name=bot value=save>保存配置</button>
         <button name=bot value=test>发送测试消息</button>
         {'<button class=red name=bot value=clear>关闭并清除配置</button>' if token else ''}
@@ -140,16 +231,24 @@ class Alerts:
     async def dispatch(self):
         config = self.settings()
         token, chat, enabled = config
-        if not enabled:
+        if not enabled and not self.receipts_enabled():
             return 15
-        self.overdue(datetime.now(self.zone))
+        if enabled:
+            self.overdue(datetime.now(self.zone))
+        else:
+            with self.db:
+                self.db.execute("DELETE FROM bot_events WHERE day<?",
+                    ((datetime.now(self.zone).date()-timedelta(days=7)).isoformat(),))
         row = self.db.execute("""SELECT e.event,e.tid,e.day,e.due,e.reason,COALESCE(n.note,p.label,'未命名')
             FROM bot_events e LEFT JOIN profiles p ON p.uid=e.account
             LEFT JOIN account_notes n ON n.uid=e.account WHERE e.delivered=0 ORDER BY e.rowid LIMIT 1""").fetchone()
         if not row:
             return 10
         key, tid, day, due, reason, label = row
-        text = f"群签到 · 任务异常\n账号：{label[:60]}\n任务：#{tid} · {day} {due} ({self.zone})\n原因：{reason}"
+        receipt = key.startswith("receipt:")
+        title = "签到回执" if receipt else "任务异常"
+        details = reason if receipt else "原因：" + reason
+        text = f"群签到 · {title}\n账号：{label[:60]}\n任务：#{tid} · {day} {due} ({self.zone})\n{details}"
         error, wait = await deliver(token, chat, text)
         if config != self.settings():
             return 2
@@ -158,7 +257,10 @@ class Alerts:
             print("Bot 提醒发送失败，稍后重试", flush=True)
             return max(60,wait)
         with self.db:
-            self.db.execute("UPDATE bot_events SET delivered=1 WHERE event=?", (key,))
+            if receipt:
+                self.db.execute("DELETE FROM bot_events WHERE event=?", (key,))
+            else:
+                self.db.execute("UPDATE bot_events SET delivered=1 WHERE event=?", (key,))
         return 2
 
     async def run(self):
@@ -169,3 +271,21 @@ class Alerts:
                 print("Bot 提醒异常", type(exc).__name__, flush=True)
                 delay = 60
             await asyncio.sleep(delay)
+
+
+class ReceiptClient:
+    """Per-task adapter. Other calls, including separate Bot sends, pass through."""
+    def __init__(self, client, alerts, account, gid, tid, now, due, entity, text):
+        self._client = client
+        self._alerts = alerts
+        self._context = (account, gid, tid, now, due)
+        self._entity = entity
+        self._text = text
+
+    def __getattr__(self, name):
+        return getattr(self._client, name)
+
+    async def send_message(self, entity, message="", *args, **kwargs):
+        if not args and entity is self._entity and message == self._text:
+            return await self._alerts.send_checkin(self._client, *self._context, entity, message, **kwargs)
+        return await self._client.send_message(entity, message, *args, **kwargs)
